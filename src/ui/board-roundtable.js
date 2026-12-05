@@ -84,11 +84,19 @@ function sceneMarkup() {
     <filter id="rt-softGlow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="3"/></filter>
     <filter id="rt-halo" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="7"/></filter>
     <filter id="rt-objectShadow" x="-35%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#020817" flood-opacity=".55"/></filter>
+    <linearGradient id="rt-edgeFadeGrad" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#000"/><stop offset=".07" stop-color="#fff"/><stop offset=".93" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+    </linearGradient>
+    <mask id="rt-edgeFade" maskUnits="userSpaceOnUse" x="0" y="0" width="1440" height="780"><rect width="1440" height="780" fill="url(#rt-edgeFadeGrad)"/></mask>
   </defs>
   <g class="rt-architecture" aria-hidden="true">
-    <rect width="1440" height="780" class="rt-room-fill"/>
-    <image class="rt-room-painting" href="${ROOM_IMAGE}" x="0" y="0" width="1440" height="780" preserveAspectRatio="xMidYMid slice"/>
-    <rect class="rt-room-shade" width="1440" height="780" fill="url(#rt-roomShade)"/>
+    <!-- On a window wider than the scene the room fades into the blurred painting behind it
+         (see .rt-stage) instead of ending in a hard edge. -->
+    <g mask="url(#rt-edgeFade)">
+      <rect width="1440" height="780" class="rt-room-fill"/>
+      <image class="rt-room-painting" href="${ROOM_IMAGE}" x="0" y="0" width="1440" height="780" preserveAspectRatio="xMidYMid slice"/>
+      <rect class="rt-room-shade" width="1440" height="780" fill="url(#rt-roomShade)"/>
+    </g>
     <ellipse cx="824" cy="342" rx="310" ry="270" fill="url(#rt-ambient)"/>
     <text x="80" y="111" class="rt-micro" letter-spacing="3">CHALDEA / MISSION CONTROL</text>
     <text x="1368" y="111" text-anchor="end" class="rt-micro">OBSERVATION DECK · 01</text>

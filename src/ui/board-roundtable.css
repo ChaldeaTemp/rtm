@@ -217,8 +217,10 @@ body:not(.dark)[data-skin="roundtable"] {
   content: "";
   position: absolute;
   inset: 0;
-  background: #071226d0;
-  backdrop-filter: blur(6px);
+  /* Dark enough to stay behind the scene, light enough that the bands beside it still read
+     as the same room. */
+  background: #0712269e;
+  backdrop-filter: blur(14px);
 }
 
 .rt-stage:focus {

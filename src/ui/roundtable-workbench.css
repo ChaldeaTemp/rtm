@@ -36,7 +36,7 @@ body:not(.dark)[data-skin="roundtable"] {
   --bg-elevated: #f6f8f7;
   --ink: #1f3a50;
   --muted: #4c677c;
-  --faint: #7a8f9f;
+  --faint: #546b7e;
   --line: rgba(73, 111, 139, 0.24);
   --line-strong: rgba(73, 111, 139, 0.44);
   --line-soft: rgba(73, 111, 139, 0.12);
@@ -169,23 +169,14 @@ body[data-skin="roundtable"] .group-card:hover {
   background: var(--soft);
 }
 
-body[data-skin="roundtable"] .group-card.active {
-  background: color-mix(in srgb, var(--rt-gold) 9%, transparent);
-  border-color: color-mix(in srgb, var(--rt-gold) 55%, transparent);
-  border-left: 2px solid var(--rt-gold);
-}
-
-/* Messages read on glass; no ornaments that compete with text. */
+/* Messages: replies are unframed text; only what was said to the agent carries a fill. */
 body[data-skin="roundtable"] .msg-bubble {
-  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
-  border-color: var(--line);
   border-radius: 0;
 }
 
 body[data-skin="roundtable"] .msg-entry.role-user .msg-bubble,
 body[data-skin="roundtable"] .msg-entry[data-role="user"] .msg-bubble {
   background: color-mix(in srgb, var(--rt-cyan-ui) 9%, var(--bg-elevated));
-  border-color: color-mix(in srgb, var(--rt-cyan-ui) 30%, var(--line));
 }
 
 /* Things that need the user are gold and stand out from the conversation. */
@@ -305,15 +296,16 @@ body[data-skin="roundtable"] .brand-bar {
 body[data-skin="roundtable"] .brand-bar::before { top: 13px; left: 16px; }
 body[data-skin="roundtable"] .brand-title { letter-spacing: 1px; }
 body[data-skin="roundtable"] .new-task-area { padding-top: 16px; padding-bottom: 14px; }
+/* The sidebar is the framed container. Task rows inside it are separated by a hairline, and
+   the open one is marked by the gold bar and a fill, not by another frame. */
 body[data-skin="roundtable"] .group-card {
-  margin-bottom: 8px;
-  padding: 11px 10px;
-  border: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--bg-panel) 48%, transparent);
+  margin-bottom: 0;
+  padding: 12px 10px;
 }
 body[data-skin="roundtable"] .group-card.active {
-  border: 1px solid var(--rt-frame);
-  box-shadow: inset 3px 0 var(--rt-gold), 0 4px 16px #0000000c;
+  border-color: transparent;
+  border-bottom-color: var(--line-soft);
+  box-shadow: inset 3px 0 var(--rt-gold);
   background: linear-gradient(110deg, var(--rt-gold-soft), var(--soft));
 }
 body[data-skin="roundtable"] .group-row-top { flex-wrap: wrap; }
@@ -334,8 +326,7 @@ body[data-skin="roundtable"] .stage-mode-bar {
   background: color-mix(in srgb, var(--bg-panel) 80%, transparent);
 }
 body[data-skin="roundtable"] .mode-tab.active {
-  color: var(--rt-gold);
-  background: var(--rt-gold-soft);
+  color: var(--ink);
   box-shadow: inset 0 -2px var(--rt-gold);
 }
 body[data-skin="roundtable"] .stage-header {
@@ -357,19 +348,14 @@ body[data-skin="roundtable"] .messages {
   background-position: 20px 0;
   background-repeat: no-repeat;
 }
-body[data-skin="roundtable"] .msg-bubble {
-  border: 1px solid var(--line);
+/* The one mark a reply keeps in this skin: a thin rule down its left edge. */
+body[data-skin="roundtable"] .msg-entry.role-assistant .msg-bubble {
+  padding-left: 14px;
   border-left: 2px solid color-mix(in srgb, var(--rt-cyan-ui) 48%, var(--line));
-  box-shadow: 0 6px 20px #00000009;
-}
-body[data-skin="roundtable"] .msg-entry.role-user .msg-bubble {
-  border-left-color: var(--line);
-  border-right: 2px solid var(--rt-gold);
 }
 body[data-skin="roundtable"] .composer-box {
   position: relative;
   border-color: var(--rt-frame);
-  border-top: 2px solid var(--rt-gold);
   background: var(--rt-glass-strong);
   box-shadow: 0 10px 30px #00000018;
 }
@@ -378,7 +364,7 @@ body[data-skin="roundtable"] .composer-box .alma-box-label {
   top: -10px;
   left: 18px;
   padding: 2px 10px;
-  color: var(--rt-gold);
+  color: var(--muted);
   background: var(--bg-panel);
   border: 1px solid var(--rt-frame);
   font: 10px var(--mono);
@@ -388,14 +374,9 @@ body[data-skin="roundtable"] .composer-wrap { padding-top: 14px; }
 body[data-skin="roundtable"] .insp-head { min-height: 76px; padding-top: 34px; }
 body[data-skin="roundtable"] .insp-head::before { top: 15px; }
 body[data-skin="roundtable"] .insp-scroll { padding: 10px; }
-body[data-skin="roundtable"] .insp-sec {
-  margin-bottom: 10px;
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg-elevated) 50%, transparent);
-}
+/* Sections of the inspector are divided by a rule (the base style); the inspector itself is
+   the only frame. Gold stays with things to act on, so headings use the muted ink. */
 body[data-skin="roundtable"] .insp-sec > summary {
-  color: var(--rt-gold);
-  background: var(--soft);
   padding: 12px;
 }
 body[data-skin="roundtable"] .insp-body { padding-top: 12px; }

@@ -1021,7 +1021,7 @@ main.stage[data-view="workflow"] #chatComposerWrap {
   color: var(--ink);
 }
 
-.agent-quota-heading { color: var(--muted); font-size: 11px; letter-spacing: .04em; margin-bottom: 12px; }
+.agent-quota-heading { color: var(--muted); font-size: 12px; letter-spacing: .04em; margin-bottom: 12px; }
 .agent-quota-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .agent-quota-line strong { font: 24px var(--mono); white-space: nowrap; }
 .agent-quota-line small { font: 11px var(--ui); color: var(--muted); }
@@ -1032,7 +1032,7 @@ main.stage[data-view="workflow"] #chatComposerWrap {
 .agent-quota-window meter::-webkit-meter-bar { background: var(--soft); border: 0; border-radius: 4px; }
 .agent-quota-window meter::-webkit-meter-optimum-value { background: var(--quota-color); }
 .agent-quota-window meter::-moz-meter-bar { background: var(--quota-color); }
-.agent-quota-reset, .agent-quota-updated, .agent-quota-state { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.agent-quota-reset, .agent-quota-updated, .agent-quota-state { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .agent-quota-updated { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .agent-quota-state { padding: 6px 0 10px; }
 .agent-quota-state.is-loading { min-height: 65px; }
@@ -1111,10 +1111,8 @@ main.stage[data-view="workflow"] #chatComposerWrap {
 .model-badge-pill {
   font-family: var(--mono);
   font-size: 12px;
-  color: var(--muted);
-  background: var(--soft);
-  border: 1px solid var(--line-soft);
-  padding: 0 6px;
+  /* Plain text: the agent and status chips beside it are the labelled ones. */
+  color: var(--faint);
 }
 
 .cwd-row {
@@ -2203,7 +2201,7 @@ body.dark .wf-node {
   background: var(--bg);
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -2260,7 +2258,7 @@ body.dark .wf-node {
   margin-left: auto;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
@@ -2531,7 +2529,7 @@ body.dark .wf-node {
 .wf-ctx-nav-group {
   margin-top: 6px;
   padding: 2px 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--faint);
   font-weight: 600;
 }
@@ -2578,7 +2576,7 @@ body.dark .wf-node {
 .wf-ctx-nav-meta {
   flex-shrink: 0;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--faint);
 }
 
