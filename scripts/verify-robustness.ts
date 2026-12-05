@@ -94,6 +94,22 @@ async function main(): Promise<void> {
     const woke = await hub.runSubSessionChat({ sessionKey: key, prompt: "CODEWORD?" });
     check("woken session is given what was said before", /OSPREY-58/.test(woke.outputText), woke.outputText.slice(0, 60));
 
+    console.log("=== 2b. A turn that produces nothing is a failure, not an empty reply ===");
+    let silentError = "";
+    try {
+      await hub.runSubSessionChat({ sessionKey: key, prompt: "SAYNOTHING" });
+    } catch (err) {
+      silentError = err instanceof Error ? err.message : String(err);
+    }
+    check("an empty turn is reported as an error", /without any output|没有任何输出/.test(silentError), silentError.slice(0, 80));
+    const silentReply = hub.getMessages({ streamKey: `sub:${key}` }).filter((m) => m.role === "assistant").at(-1);
+    check("its reply is marked failed and says why", silentReply?.status === "error" && /without any output|没有任何输出/.test(silentReply.text), `${silentReply?.status}: ${silentReply?.text.slice(0, 60)}`);
+    check("the session stays usable", sessions().find((s) => s.sessionKey === key)?.status === "idle", String(sessions().find((s) => s.sessionKey === key)?.status));
+    const afterSilent = await hub.runSubSessionChat({ sessionKey: key, prompt: "Are you there?" });
+    check("the next message is answered", afterSilent.outputText.trim().length > 0, afterSilent.outputText.slice(0, 40));
+    const slash = await hub.runSubSessionChat({ sessionKey: key, prompt: "/compact SAYNOTHING" }).then(() => "ok", (err) => String(err));
+    check("a slash command may end without output", slash === "ok", slash.slice(0, 80));
+
     console.log("=== 3. Workflow: acceptance gate, parallel limit, resume, templates ===");
     await post("/api/settings", { workflowParallel: 1 });
     let res = await post("/api/workflows/save", {

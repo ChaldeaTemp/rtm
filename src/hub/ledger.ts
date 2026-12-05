@@ -77,7 +77,7 @@ export class ThreadLedger {
   buildLeadPromptWithMeta(
     targetLead: AgentId,
     userText: string,
-    /** The workbench's own view of the task (see lead-resume.ts); only asked for when a handoff happens. */
+    /** The workbench's own view of the task (see session-resume.ts); only asked for when a handoff happens. */
     taskState?: () => string,
   ): { prompt: string; handoffTokens: number; missedTurnsCount: number } {
     const lastSynced = this.lastSyncedTurnByAgent.get(targetLead) ?? 0;

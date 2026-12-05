@@ -386,6 +386,17 @@ export function buildSessionKey(agent: AgentId, sessionName: string): string {
   return `${agent}:${sessionName}`;
 }
 
+/** Session updates that count as the agent having done something in a turn. */
+const OUTPUT_UPDATES = new Set<string>(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
+
+/** The agent ended a turn without producing anything at all. */
+export class EmptyTurnError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmptyTurnError";
+  }
+}
+
 export class AcpPool extends EventEmitter {
   private sessions = new Map<string, ManagedSession>();
   private startingSessions = new Map<string, Promise<ManagedSession>>();
@@ -1301,6 +1312,7 @@ export class AcpPool extends EventEmitter {
 
       let outputText = "";
       let thoughtText = "";
+      let producedOutput = false;
       let latestCostUsd: number | undefined;
       let latestModelId: string | undefined;
       const peerToolsCalled: string[] = [];
@@ -1318,6 +1330,9 @@ export class AcpPool extends EventEmitter {
             break;
           }
           const update = msg.update;
+          if (OUTPUT_UPDATES.has(update.sessionUpdate)) {
+            producedOutput = true;
+          }
           if (update.sessionUpdate === "agent_message_chunk") {
             if (update.content.type === "text" && update.content.text) {
               outputText += update.content.text;
@@ -1479,6 +1494,14 @@ export class AcpPool extends EventEmitter {
           }
         }
 
+        // An agent whose model or login is not usable often just ends the turn: no text, no
+        // thought, no tool call, no error. Recording that as a finished reply hides the failure,
+        // so it is reported as one. Slash commands (/compact, /clear, ...) may rightly say nothing.
+        const userPrompt = (options.rawUserPrompt ?? options.prompt).trimStart();
+        if (stopReason === "end_turn" && !producedOutput && !userPrompt.startsWith("/")) {
+          throw new EmptyTurnError(t("agentProducedNoOutput", managed.record.agent));
+        }
+
         let promptResp: acp.PromptResponse | undefined;
         try {
           promptResp = await Promise.race([
@@ -1538,7 +1561,9 @@ export class AcpPool extends EventEmitter {
           injectedTokens: turnInjectedTokens,
         };
       } catch (err) {
-        managed.record.status = "error";
+        // After an empty turn the process is still healthy and the conversation intact, so the
+        // session stays usable: the user can pick another model and send again.
+        managed.record.status = err instanceof EmptyTurnError ? "idle" : "error";
         managed.record.lastError = err instanceof Error ? err.message : String(err);
         managed.record.updatedAt = Date.now();
         this.emitEvent({

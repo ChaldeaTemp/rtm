@@ -109,6 +109,95 @@ function describeFile(entry: FileActivity): string {
   return `- ${entry.file} (${who}, ${entry.edits} edit${entry.edits === 1 ? "" : "s"})`;
 }
 
+const RECAP_MAX_CHARS = 8000;
+const RECAP_MESSAGE_CHARS = 2000;
+const RECAP_FIRST_REQUEST_CHARS = 1500;
+const RECAP_MAX_FILES = 15;
+const RECAP_MAX_SKIPPED_LINES = 15;
+
+function clipMessage(text: string, max: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const head = Math.ceil(max * 0.6);
+  return `${trimmed.slice(0, head)}\n[... ${trimmed.length - max} characters omitted ...]\n${trimmed.slice(-(max - head))}`;
+}
+
+function recapLine(message: ChatMessageRecord, max: number): string {
+  return `[${message.role === "assistant" ? "Your reply" : "Request"}]\n${clipMessage(message.text, max)}`;
+}
+
+/**
+ * What a sub-session is given when it is started again after its process was released (idle
+ * for too long, or the hub restarted): the agent answering next is a new process with no
+ * memory of the session.
+ *
+ * A long-lived session does not fit, so the parts are chosen by what the agent needs to carry
+ * on rather than by recency alone:
+ *
+ * - the first request, which is the brief everything after it refers back to;
+ * - the files the session changed, since replies rarely list them;
+ * - the requests in between, one line each, so the thread of the work stays visible;
+ * - the most recent exchanges in full, as many as the remaining space holds.
+ *
+ * `messages` is the session's own conversation, oldest first. Empty when there is none.
+ */
+export function buildSubSessionRecap(input: { messages: ChatMessageRecord[]; cwd?: string }): string {
+  const history = input.messages.filter((m) => m.role !== "system" && m.status !== "streaming" && m.text.trim());
+  if (history.length === 0) return "";
+
+  const first = history[0]!;
+  const firstBlock = `## What this session was first asked\n${clipMessage(first.text, RECAP_FIRST_REQUEST_CHARS)}`;
+
+  const files = collectFileActivity(input.messages, input.cwd);
+  const fileLines = files.slice(0, RECAP_MAX_FILES).map((f) => `- ${f.file} (${f.edits} edit${f.edits === 1 ? "" : "s"})`);
+  if (files.length > RECAP_MAX_FILES) fileLines.push(`- … and ${files.length - RECAP_MAX_FILES} more`);
+  const filesBlock =
+    fileLines.length > 0
+      ? `## Files you changed in this session (most recent first; read them again before editing)\n${fileLines.join("\n")}`
+      : "";
+
+  // The newest exchanges, in full, into whatever space the fixed parts leave.
+  const reserved = firstBlock.length + filesBlock.length + RECAP_MAX_SKIPPED_LINES * 140;
+  const budget = Math.max(RECAP_MESSAGE_CHARS, RECAP_MAX_CHARS - reserved);
+  const recent: string[] = [];
+  let used = 0;
+  let firstKept = history.length;
+  for (let i = history.length - 1; i >= 1; i--) {
+    const line = recapLine(history[i]!, RECAP_MESSAGE_CHARS);
+    if (used + line.length > budget && recent.length > 0) break;
+    recent.unshift(line);
+    used += line.length;
+    firstKept = i;
+  }
+
+  // What fell between the first request and the kept tail: the requests only, one line each.
+  const skipped = history.slice(1, firstKept);
+  const skippedRequests = skipped.filter((m) => m.role !== "assistant");
+  const skippedLines = skippedRequests.slice(-RECAP_MAX_SKIPPED_LINES).map((m) => `- ${oneLine(m.text, 130)}`);
+  const skippedBlock =
+    skipped.length > 0
+      ? [
+          `## In between (${skipped.length} message${skipped.length === 1 ? "" : "s"} not shown; the requests among them, oldest first)`,
+          ...(skippedRequests.length > skippedLines.length
+            ? [`(${skippedRequests.length - skippedLines.length} earlier request(s) left out)`]
+            : []),
+          ...skippedLines,
+        ].join("\n")
+      : "";
+
+  const recentBlock = recent.length > 0 ? `## Most recent exchanges\n${recent.join("\n\n")}` : "";
+
+  return [
+    "<previous_session>",
+    "This sub-session was closed while it was not in use and has just been started again, so you have no memory of it. Below is what the workbench kept of it. Carry on from there; do not redo work that is already done.",
+    "",
+    [firstBlock, filesBlock, skippedBlock, recentBlock].filter(Boolean).join("\n\n"),
+    "</previous_session>",
+    "",
+    "",
+  ].join("\n");
+}
+
 export interface LeadTaskStateInput {
   cwd?: string;
   progress?: TaskProgress;

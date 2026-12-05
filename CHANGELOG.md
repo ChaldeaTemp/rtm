@@ -21,8 +21,20 @@
   sections, the files the task has changed, and its sub-sessions. Before, it only received
   summaries of what had been said.
 - The turn history notes which files each turn edited.
+- A sub-session woken after sleeping always gets its first request back, the files it changed,
+  a one-line trail of the requests in between, and its newest exchanges in full. Before, a
+  long session only got its newest messages and lost the original brief.
 - The Directories button works when no task is open: it changes the directory new tasks
   start in.
+
+### Agents
+
+- A turn in which the agent produces nothing at all (no text, no tool call) is shown as a
+  failure with a hint to check the model and login, instead of as an empty finished reply.
+  The session stays usable. Delegated tasks and workflow steps fail the same way rather than
+  completing with no result.
+- `npm run verify:real-resume -- <agent> [model]` checks context sharing and session resume
+  against a real agent.
 
 ### Access
 

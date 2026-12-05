@@ -76,7 +76,7 @@ import {
 } from "./worktree.js";
 import { installDataDir } from "./data-dir.js";
 import { RUNTIME_FILE, readRuntimeFile, type RuntimeFileInfo } from "./runtime-file.js";
-import { buildLeadTaskState, editedFilesOfMessage } from "./lead-resume.js";
+import { buildLeadTaskState, buildSubSessionRecap, editedFilesOfMessage } from "./session-resume.js";
 import { buildArtifactHtmlDocument } from "./artifact-html.js";
 import {
   MAX_SINGLE_IMAGE_BYTES,
@@ -153,8 +153,6 @@ const DEFAULT_IDLE_SUB_MINUTES = 15;
 const PRESSURE_IDLE_MS = 60_000;
 /** Under memory pressure an idle lead session is released after this long, whatever the setting. */
 const PRESSURE_IDLE_LEAD_MS = 10 * 60_000;
-const SUB_RECAP_MAX_CHARS = 8000;
-const SUB_RECAP_MESSAGE_CHARS = 2000;
 
 function clampIdleSubMinutes(value: unknown): number {
   const n = Math.floor(Number(value));
@@ -811,37 +809,9 @@ export class AgentHubServer {
   private buildSubSessionRecap(sessionKey: string): string {
     const live = this.pool.getSession(sessionKey);
     if (live && live.status !== "closed" && live.status !== "error") return "";
-    const history = this.getMessages({ streamKey: `sub:${sessionKey}` }).filter(
-      (m) => m.role !== "system" && m.status !== "streaming" && m.text.trim(),
-    );
-    if (history.length === 0) return "";
-    const lines: string[] = [];
-    let used = 0;
-    let omitted = 0;
-    for (let i = history.length - 1; i >= 0; i--) {
-      const m = history[i]!;
-      const text = m.text.trim();
-      const clipped =
-        text.length > SUB_RECAP_MESSAGE_CHARS
-          ? `${text.slice(0, SUB_RECAP_MESSAGE_CHARS * 0.6)}\n[... ${text.length - SUB_RECAP_MESSAGE_CHARS} characters omitted ...]\n${text.slice(-SUB_RECAP_MESSAGE_CHARS * 0.4)}`
-          : text;
-      const line = `[${m.role === "assistant" ? "Your reply" : "Request"}]\n${clipped}`;
-      if (used + line.length > SUB_RECAP_MAX_CHARS && lines.length > 0) {
-        omitted = i + 1;
-        break;
-      }
-      lines.unshift(line);
-      used += line.length;
-    }
-    return [
-      "<previous_session>",
-      "This sub-session was closed while it was not in use and has just been started again, so you have no memory of it. Here is what was said in it before, oldest first. Files you changed then are still on disk.",
-      ...(omitted > 0 ? [`[${omitted} earlier message(s) omitted]`] : []),
-      lines.join("\n\n"),
-      "</previous_session>",
-      "",
-      "",
-    ].join("\n");
+    const messages = this.getMessages({ streamKey: `sub:${sessionKey}` });
+    const groupId = messages[0]?.groupId;
+    return buildSubSessionRecap({ messages, cwd: groupId ? this.groups.get(groupId)?.cwd : undefined });
   }
 
   /** Closes every live session of a task group (their records stay, marked closed). */

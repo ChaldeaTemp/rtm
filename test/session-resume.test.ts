@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ThreadLedger } from "../src/hub/ledger.js";
-import { buildLeadTaskState, editedFilesOfMessage, editedPaths } from "../src/hub/lead-resume.js";
+import { buildLeadTaskState, buildSubSessionRecap, editedFilesOfMessage, editedPaths } from "../src/hub/session-resume.js";
 import type { ChatMessageRecord, SessionRecord, SessionToolCall } from "../src/types.js";
 
 const call = (extra: Partial<SessionToolCall>): SessionToolCall => ({ toolCallId: "t", title: "tool", timestamp: 1, ...extra });
@@ -138,4 +138,51 @@ test("a failing state builder does not block the handoff", () => {
   }).prompt;
   assert.match(prompt, /<handoff_context>/);
   assert.doesNotMatch(prompt, /task_state/);
+});
+
+function exchange(n: number, size = 40): ChatMessageRecord[] {
+  const base = { groupId: "g1", streamKey: "sub:s", sessionKey: "s", senderLabel: "x", thoughtText: "", toolCalls: [], status: "done" as const };
+  return [
+    { ...base, messageId: `q${n}`, role: "caller", text: `request ${n} ${"q".repeat(size)}`, timestamp: n * 10 },
+    { ...base, messageId: `a${n}`, role: "assistant", agent: "claude", text: `reply ${n} ${"a".repeat(size)}`, timestamp: n * 10 + 1 },
+  ];
+}
+
+test("a short sub-session is recapped in full", () => {
+  const recap = buildSubSessionRecap({ messages: [...exchange(1), ...exchange(2)] });
+  assert.match(recap, /^<previous_session>/);
+  assert.match(recap, /What this session was first asked\nrequest 1 /);
+  assert.match(recap, /\[Your reply\]\nreply 1 /);
+  assert.match(recap, /\[Request\]\nrequest 2 /);
+  assert.doesNotMatch(recap, /In between/);
+  assert.ok(recap.endsWith("</previous_session>\n\n"));
+});
+
+test("a long sub-session keeps its first request, the thread in between and the newest exchanges", () => {
+  const messages = Array.from({ length: 30 }, (_, i) => exchange(i + 1, 900)).flat();
+  const recap = buildSubSessionRecap({ messages });
+  assert.ok(recap.length < 9500, `recap is ${recap.length} characters`);
+  assert.match(recap, /What this session was first asked\nrequest 1 /);
+  assert.match(recap, /In between \(\d+ messages not shown/);
+  assert.match(recap, /- request 15 q+…/);
+  assert.match(recap, /\[Your reply\]\nreply 30 /);
+  // Replies from the middle are dropped; only the requests stay, as one line each.
+  assert.doesNotMatch(recap, /reply 15 /);
+});
+
+test("the recap lists the files the session changed", () => {
+  const [question, answer] = exchange(1);
+  answer!.toolCalls = [
+    call({ kind: "edit", locations: [{ path: "/work/app/src/export.ts" }], timestamp: 3 }),
+    call({ kind: "edit", locations: [{ path: "/work/app/src/export.ts" }], timestamp: 4 }),
+    call({ kind: "read", locations: [{ path: "/work/app/README.md" }] }),
+  ];
+  const recap = buildSubSessionRecap({ messages: [question!, answer!], cwd: "/work/app" });
+  assert.match(recap, /Files you changed in this session/);
+  assert.match(recap, /- src\/export\.ts \(2 edits\)/);
+  assert.doesNotMatch(recap, /README\.md/);
+});
+
+test("a session with no history gets no recap", () => {
+  assert.equal(buildSubSessionRecap({ messages: [] }), "");
 });

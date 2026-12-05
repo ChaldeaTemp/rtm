@@ -819,6 +819,7 @@ export const messages = {
   storageLoadUnsupported: ["任务数据来自更新版本的 RTM，已原样移到 {1}，本次从空白开始。","The task data was written by a newer RTM. It was moved to {1} untouched; this run starts empty."],
   storageRestoredFromBackup: ["任务数据文件损坏，已从上一份备份恢复（{1}）。","The task data file was damaged; the last backup was restored ({1})."],
   storageSaveFailed: ["任务数据保存失败：{1}。当前内容只在内存里，请检查磁盘空间和目录权限。","Saving task data is failing: {1}. Your work is only in memory; check disk space and folder permissions."],
+  agentProducedNoOutput: ["{1} 这一轮没有任何输出就结束了。常见原因是所选模型不可用，或登录已失效。请换一个模型，或重新登录后再发一次。","{1} ended this turn without any output. Usually the selected model is not available or the login has expired. Pick another model, or sign in again, and resend."],
   cliStarted: ["RTM 已在 {1} 启动（工作目录：{2}）","RTM started at {1} (cwd: {2})"],
   cliIntro: ["输入消息开始，或用 /help 查看命令（/tasks、/new、/use、/lead、/models、/model、/subs、/ui、/quit）。","Type a prompt, or /help for commands (/tasks, /new, /use, /lead, /models, /model, /subs, /ui, /quit)."],
   cliCommands: ["命令：","Commands:"],

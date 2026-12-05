@@ -261,7 +261,10 @@ rl.on("line", (line) => {
       });
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
     };
-    if (text.includes("SLOW")) {
+    if (text.includes("SAYNOTHING")) {
+      // What an agent with an unusable model or login tends to do: end the turn, say nothing.
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    } else if (text.includes("SLOW")) {
       pendingSlow = { id: msg.id, timer: setTimeout(() => { pendingSlow = undefined; reply(); }, text.includes("VERYSLOW") ? 20000 : slowMs) };
     } else reply();
   } else if (msg.method === "session/cancel") {
