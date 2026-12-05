@@ -4273,7 +4273,14 @@ if (els.openBoardBtn) {
 }
 
 if (els.pickCwdBtn) {
-  els.pickCwdBtn.onclick = () => openDirsDialog(getActiveGroup());
+  // With a task open the button edits that task's directories. With none open (the home view,
+  // or when every task is archived) it changes the directory new tasks start in; before, it
+  // did nothing at all in that case.
+  els.pickCwdBtn.onclick = () => {
+    const group = getActiveGroup();
+    if (group) openDirsDialog(group);
+    else void changeActiveWorkspaceCwd();
+  };
 }
 
 if (els.newTaskPickCwdBtn && els.newTaskCwdInput) {

@@ -13,6 +13,17 @@
 - The page loads the messages of the open task only; other tasks load when opened.
 - Clipped tool output is no longer clipped again on every restart.
 
+### Resuming a task
+
+- A lead that starts without memory of a task (after a restart, after its idle process was
+  released, or when taking over) is now also told what the workbench holds: the progress
+  panel, open workflow steps, the shared background and an index of the other context
+  sections, the files the task has changed, and its sub-sessions. Before, it only received
+  summaries of what had been said.
+- The turn history notes which files each turn edited.
+- The Directories button works when no task is open: it changes the directory new tasks
+  start in.
+
 ### Access
 
 - The workbench and its API need an access key. RTM's own launchers pass it for you; an

@@ -76,6 +76,7 @@ import {
 } from "./worktree.js";
 import { installDataDir } from "./data-dir.js";
 import { RUNTIME_FILE, readRuntimeFile, type RuntimeFileInfo } from "./runtime-file.js";
+import { buildLeadTaskState, editedFilesOfMessage } from "./lead-resume.js";
 import { buildArtifactHtmlDocument } from "./artifact-html.js";
 import {
   MAX_SINGLE_IMAGE_BYTES,
@@ -2234,6 +2235,18 @@ export class AgentHubServer {
     return out;
   }
 
+  /** What the workbench holds about a task, for a lead that starts without memory of it. */
+  private buildLeadTaskState(group: TaskGroup): string {
+    return buildLeadTaskState({
+      cwd: group.cwd,
+      progress: this.progressByGroup.get(group.groupId),
+      workflow: this.workflows.list().find((w) => w.groupId === group.groupId),
+      context: this.taskContext.get(group.groupId),
+      messages: [...this.messages.values()].filter((m) => m.groupId === group.groupId),
+      sessions: this.listVisibleSessions().filter((s) => s.groupId === group.groupId),
+    });
+  }
+
   /** Tasks that have at least one message; lets the page tell an untouched task from one not loaded yet. */
   private listGroupIdsWithMessages(): string[] {
     const ids = new Set<string>();
@@ -3996,7 +4009,9 @@ export class AgentHubServer {
           handoffTokens: estimateTokens(promptForAgent),
           missedTurnsCount: 0,
         }
-      : ledger.buildLeadPromptWithMeta(lead, `${promptForAgent}${extraDirsNote}`);
+      : ledger.buildLeadPromptWithMeta(lead, `${promptForAgent}${extraDirsNote}`, () =>
+          this.buildLeadTaskState(group),
+        );
 
     if (!prepared.reusedUserMessage) {
       const now = Date.now();
@@ -4086,6 +4101,7 @@ export class AgentHubServer {
             : effectiveUserPrompt,
         assistantSummary: result.outputText,
         peerCallsSummary: result.peerToolsCalled,
+        filesEdited: editedFilesOfMessage(assistantMsg, group.cwd),
       });
       turn.groupId = group.groupId;
       this.broadcast({ type: "ledger_turn", turn: { ...turn }, timestamp: Date.now() });

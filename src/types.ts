@@ -369,6 +369,8 @@ export interface LedgerTurn {
   userText: string;
   assistantSummary: string;
   peerCallsSummary: string[];
+  /** Files the lead edited during this turn (a reply's text rarely says). */
+  filesEdited?: string[];
 }
 
 export interface SessionToolDiff {
