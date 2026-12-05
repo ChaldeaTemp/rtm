@@ -34,11 +34,17 @@ function parseArgs(argv: string[]): {
     } else if (flag === "--group-id" && next) {
       groupId = next;
       i++;
+    } else if (flag === "--token" && next) {
+      hubToken = next;
+      i++;
     }
   }
 
   return { hubUrl, callerAgent, callerSession, depth, groupId };
 }
+
+/** This session's hub token (--token). The hub takes the caller's identity from it. */
+let hubToken = "";
 
 async function callHub<T>(
   hubUrl: string,
@@ -47,7 +53,10 @@ async function callHub<T>(
 ): Promise<T> {
   const res = await fetch(`${hubUrl}${endpoint}`, {
     method: options?.method ?? "GET",
-    headers: options?.body ? { "Content-Type": "application/json" } : undefined,
+    headers: {
+      ...(options?.body ? { "Content-Type": "application/json" } : {}),
+      ...(hubToken ? { Authorization: `Bearer ${hubToken}` } : {}),
+    },
     body: options?.body ? JSON.stringify(options.body) : undefined,
   });
   const data = (await res.json()) as T & { ok?: boolean; error?: string };

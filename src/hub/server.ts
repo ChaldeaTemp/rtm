@@ -39,7 +39,7 @@ import {
   type TaskProgress,
   type ProjectInfo,
 } from "../types.js";
-import type { PersistedHubState } from "./state-store.js";
+import type { PersistedIndexState } from "./state-store.js";
 import { openInteractiveWindow } from "../ui/launcher.js";
 import { AcpPool, buildSessionKey, type WarmSessionOptions } from "./acp-pool.js";
 import { AgentRegistry } from "./agent-registry.js";
@@ -48,7 +48,8 @@ import { ThreadLedger } from "./ledger.js";
 import { MemoryMonitor, type MemoryStatus } from "./memory.js";
 import { WorkflowTemplateStore } from "./workflow-templates.js";
 import { McpServerManager } from "./mcp-servers.js";
-import { checkPortAvailable, findAvailablePort, pickNativeDirectory } from "./port-finder.js";
+import { checkPortAvailable, findAvailablePort } from "./port-finder.js";
+import { pickNativeDirectory } from "./native-dialog.js";
 import { killProcessTree, openTerminalWindow, PROJECT_ROOT, resolveAgentLoginCommand } from "./process-tree.js";
 import { clipHeadTail, compactToolCall, compactToolRawInput } from "./tool-clip.js";
 import { WorkflowManager } from "./workflow.js";
@@ -74,16 +75,74 @@ import {
   summarizeWorkspaceChanges,
 } from "./worktree.js";
 import { installDataDir } from "./data-dir.js";
+import { RUNTIME_FILE, readRuntimeFile, type RuntimeFileInfo } from "./runtime-file.js";
+import { buildArtifactHtmlDocument } from "./artifact-html.js";
+import {
+  MAX_SINGLE_IMAGE_BYTES,
+  MAX_JSON_BODY_BYTES,
+  MAX_SINGLE_FILE_BYTES,
+  MAX_FILES_PER_MESSAGE,
+  ALLOWED_IMAGE_MIMES,
+  AgentIdSchema,
+  PermissionModeSchema,
+  ChatImageInputSchema,
+  LeadBodySchema,
+  WarmSessionBodySchema,
+  ChatFileInputSchema,
+  ChatBodySchema,
+  CreateGroupBodySchema,
+  UpdateGroupBodySchema,
+  GroupModelBodySchema,
+  DeleteGroupBodySchema,
+  PublishBoardBodySchema,
+  ReportBoardBodySchema,
+  BoardActionBodySchema,
+  SessionChatBodySchema,
+  SessionModelBodySchema,
+  PeerCallBodySchema,
+  ContextSectionSchema,
+  ContextPutSchema,
+  ContextReplaceSchema,
+  OptionalCleanStringSchema,
+  WorkflowGateFileSchema,
+  WorkflowGateSchema,
+  WorkflowSaveSchema,
+  WorkflowGroupSchema,
+  LeadHandoffSchema,
+  ProgressUpdateSchema,
+  CancelBodySchema,
+  PermissionResolveSchema,
+  PermissionModeBodySchema,
+  ResourceToggleSchema,
+  ResourceSaveRuleSchema,
+  ResourceDeleteRuleSchema,
+  ResourceSyncSchema,
+  WorktreeMergeBodySchema,
+  WorktreeDiscardBodySchema,
+  ArtifactCreateSchema,
+  QuestionAskSchema,
+  QuestionResolveSchema,
+  AgentSaveSchema,
+  AgentToggleSchema,
+  AgentIdOnlySchema,
+  DefaultLeadSchema,
+  WorkspaceCwdSchema,
+  WorkspacePickSchema,
+} from "./api-schemas.js";
+
+// Kept here for the callers that still import them from the server module.
+export { readRuntimeFile, type RuntimeFileInfo };
+import { HubAuth, installUiKey, isPublicPath, renderKeyGatePage, withUiKey, type AgentIdentity } from "./auth.js";
+import { randomBytes } from "node:crypto";
 
 const MAX_PEER_DEPTH = 3;
-const RUNTIME_FILE = path.join(installDataDir(PROJECT_ROOT), "runtime.json");
 const UPLOADS_DIR = path.join(installDataDir(PROJECT_ROOT), "uploads");
 const SETTINGS_FILE = path.join(installDataDir(PROJECT_ROOT), "settings.json");
 const STATE_FILE = path.join(installDataDir(PROJECT_ROOT), "state.json");
 const WORKFLOW_TEMPLATES_FILE = path.join(installDataDir(PROJECT_ROOT), "workflow-templates.json");
 const MCP_SERVERS_FILE = path.join(installDataDir(PROJECT_ROOT), "mcp-servers.json");
 /** Events that never change what is persisted; everything else schedules a save. */
-const TRANSIENT_EVENT_TYPES = new Set(["agent_chunk", "tool_event", "snapshot", "models_updated", "board_updated"]);
+const TRANSIENT_EVENT_TYPES = new Set(["agent_chunk", "tool_event", "snapshot", "models_updated", "board_updated", "storage_warning"]);
 /** Session-name suffix of the throwaway session that names a task; never shown in the UI. */
 const TITLE_SESSION_SUFFIX = "__title";
 
@@ -144,425 +203,6 @@ function cleanGeneratedTitle(raw: string): string {
     .replace(/^["'“”‘’「」《》#*\s]+|["'“”‘’「」《》*。.\s]+$/g, "");
   return cleaned.length > 24 ? `${cleaned.slice(0, 24)}…` : cleaned;
 }
-const MAX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_JSON_BODY_BYTES = 40 * 1024 * 1024;
-const MAX_SINGLE_FILE_BYTES = 12 * 1024 * 1024;
-const MAX_FILES_PER_MESSAGE = 10;
-const ALLOWED_IMAGE_MIMES: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/jpg": "jpg",
-  "image/webp": "webp",
-  "image/gif": "gif",
-};
-
-const AgentIdSchema = z.string().trim().min(1);
-const PermissionModeSchema = z.enum(["approve-all", "approve-reads", "manual"]);
-
-const ChatImageInputSchema = z.object({
-  name: z.string().max(200).optional(),
-  mimeType: z
-    .string()
-    .transform((m) => m.trim().toLowerCase())
-    .refine((m) => m in ALLOWED_IMAGE_MIMES, {
-      message: t("unsupportedImageFormat"),
-    }),
-  data: z.string().min(1),
-});
-
-const LeadBodySchema = z.object({
-  agent: AgentIdSchema,
-  groupId: z.string().optional(),
-});
-
-const WarmSessionBodySchema = z.object({
-  groupId: z.string().min(1),
-});
-
-const ChatFileInputSchema = z.object({
-  name: z.string().min(1),
-  mimeType: z.string().optional(),
-  data: z.string().min(1),
-});
-
-const ChatBodySchema = z
-  .object({
-    groupId: z.string().optional(),
-    prompt: z.string().optional().default(""),
-    images: z.array(ChatImageInputSchema).max(6).optional(),
-    files: z.array(ChatFileInputSchema).max(MAX_FILES_PER_MESSAGE).optional(),
-    steer: z.boolean().optional(),
-    reuseMessageId: z.string().optional(),
-    replaceAssistantMessageId: z.string().optional(),
-    leadAgent: AgentIdSchema.optional(),
-    cwd: z.string().optional(),
-    session: z.string().optional(),
-    model: z.string().optional(),
-    effort: z.string().optional(),
-  })
-  .refine(
-    (v) =>
-      v.prompt.trim().length > 0 ||
-      (v.images?.length ?? 0) > 0 ||
-      (v.files?.length ?? 0) > 0 ||
-      Boolean(v.reuseMessageId?.trim()),
-    {
-      message: t("messageRequired"),
-    },
-  );
-
-const CreateGroupBodySchema = z.object({
-  title: z.string().optional(),
-  leadAgent: AgentIdSchema.optional(),
-  leadModel: z.string().optional(),
-  leadEffort: z.string().optional(),
-  cwd: z.string().optional(),
-  extraDirs: z.array(z.string()).max(8).optional(),
-});
-
-const UpdateGroupBodySchema = z.object({
-  groupId: z.string().min(1),
-  title: z.string().optional(),
-  leadAgent: AgentIdSchema.optional(),
-  archived: z.boolean().optional(),
-  cwd: z.string().optional(),
-  extraDirs: z.array(z.string()).max(8).optional(),
-});
-
-const GroupModelBodySchema = z.object({
-  groupId: z.string().optional(),
-  agent: AgentIdSchema.optional(),
-  model: z.string().optional(),
-  effort: z.string().optional(),
-});
-
-const DeleteGroupBodySchema = z.object({
-  groupId: z.string().min(1),
-});
-
-const PublishBoardBodySchema = z.object({
-  items: z
-    .array(
-      z.object({
-        brief: z.string(),
-        title: z.string().optional(),
-        leadAgent: AgentIdSchema.optional(),
-        leadModel: z.string().optional(),
-        leadEffort: z.string().optional(),
-        cwd: z.string().optional(),
-        extraDirs: z.array(z.string()).max(8).optional(),
-      }),
-    )
-    .min(1)
-    .max(50),
-  common: z.string().optional(),
-});
-
-const ReportBoardBodySchema = z.object({
-  groupId: z.string().min(1),
-  depth: z.number().int().min(0).optional(),
-  outcome: z.enum(["delivered", "failed"]),
-  summary: z.string().min(1),
-  deliverables: z
-    .array(
-      z.object({
-        kind: z.enum(["file", "text", "link"]),
-        path: z.string().optional(),
-        note: z.string().optional(),
-      }),
-    )
-    .max(50)
-    .optional(),
-  reason: z.string().optional(),
-});
-
-const BoardActionBodySchema = z.object({
-  groupId: z.string().min(1),
-  action: z.enum(["confirm", "reject", "cancel", "retry", "resume"]),
-  note: z.string().optional(),
-  expectedStatus: z.enum(["queued", "running"]).optional(),
-});
-
-const SessionChatBodySchema = z
-  .object({
-    sessionKey: z.string().min(1),
-    prompt: z.string().optional().default(""),
-    images: z.array(ChatImageInputSchema).max(6).optional(),
-    files: z.array(ChatFileInputSchema).max(MAX_FILES_PER_MESSAGE).optional(),
-    steer: z.boolean().optional(),
-    reuseMessageId: z.string().optional(),
-    replaceAssistantMessageId: z.string().optional(),
-    model: z.string().optional(),
-    effort: z.string().optional(),
-  })
-  .refine(
-    (v) =>
-      v.prompt.trim().length > 0 ||
-      (v.images?.length ?? 0) > 0 ||
-      (v.files?.length ?? 0) > 0 ||
-      Boolean(v.reuseMessageId?.trim()),
-    {
-      message: t("messageRequired"),
-    },
-  );
-
-const SessionModelBodySchema = z.object({
-  sessionKey: z.string().min(1),
-  model: z.string().optional(),
-  effort: z.string().optional(),
-});
-
-const PeerCallBodySchema = z.object({
-  targetAgent: AgentIdSchema,
-  prompt: z.string().min(1),
-  groupId: z.string().optional(),
-  session: z.string().optional(),
-  cwd: z.string().optional(),
-  isolateWorktree: z.boolean().optional().default(false),
-  model: z.string().optional(),
-  effort: z.string().optional(),
-  callerAgent: z.union([AgentIdSchema, z.literal("user")]).optional().default("user"),
-  callerSession: z.string().optional().default("main"),
-  depth: z.number().int().min(0).optional().default(0),
-});
-
-const ContextSectionSchema = z.object({
-  key: z.string().min(1),
-  summary: z.string().optional(),
-  content: z.string(),
-});
-
-const ContextPutSchema = z.object({
-  groupId: z.string().optional(),
-  key: z.string().min(1),
-  summary: z.string().optional(),
-  content: z.string(),
-  updatedBy: z.string().optional(),
-  depth: z.number().int().min(0).optional(),
-});
-
-const ContextReplaceSchema = z.object({
-  groupId: z.string().optional(),
-  common: z.string().optional(),
-  sections: z.array(ContextSectionSchema).max(40).optional(),
-  updatedBy: z.string().optional(),
-});
-
-const OptionalCleanStringSchema = z
-  .string()
-  .nullish()
-  .transform((v) => v ?? undefined);
-
-const WorkflowGateFileSchema = z.union([
-  z.string(),
-  z.object({
-    path: z.string(),
-    nonEmpty: z.boolean().optional(),
-    mustContain: OptionalCleanStringSchema,
-  }),
-]);
-
-const WorkflowGateSchema = z.object({
-  command: OptionalCleanStringSchema,
-  timeoutSeconds: z
-    .number()
-    .nullish()
-    .transform((v) => v ?? undefined),
-  files: z.array(WorkflowGateFileSchema).max(50).optional(),
-  outputPattern: OptionalCleanStringSchema,
-  maxRetries: z
-    .number()
-    .nullish()
-    .transform((v) => v ?? undefined),
-});
-
-const WorkflowSaveSchema = z.object({
-  groupId: z.string().optional(),
-  proposedBy: z.string().optional(),
-  /** Background shared by every step; replaces the task's common section when given. */
-  sharedContext: z.string().optional(),
-  /** Named context sections; replaces the task's hand-written sections when given. */
-  sections: z.array(ContextSectionSchema).max(40).optional(),
-  steps: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        name: z.string().optional(),
-        agent: z.string().min(1),
-        model: OptionalCleanStringSchema,
-        effort: OptionalCleanStringSchema,
-        prompt: z.string().optional().default(""),
-        dependsOn: z.array(z.string()).optional(),
-        isolateWorktree: z.boolean().optional(),
-        contextRefs: z.array(z.string()).optional(),
-        gate: WorkflowGateSchema.nullish(),
-        review: z
-          .object({
-            agent: z.string().optional(),
-            model: OptionalCleanStringSchema,
-            effort: OptionalCleanStringSchema,
-            criteria: z.string().optional(),
-            maxRounds: z.number().optional(),
-          })
-          .nullish(),
-      }),
-    )
-    .max(20),
-});
-
-const WorkflowGroupSchema = z.object({ groupId: z.string().min(1) });
-
-const LeadHandoffSchema = z.object({
-  groupId: z.string().optional(),
-  from: z.string().min(1),
-  to: z.string().min(1),
-  brief: z.string().min(1),
-  depth: z.number().optional(),
-});
-
-const ProgressUpdateSchema = z.object({
-  groupId: z.string().optional(),
-  goal: z.string().optional(),
-  summary: z.string().optional(),
-  items: z
-    .array(
-      z.object({
-        title: z.string().min(1),
-        status: z.enum(["pending", "in_progress", "completed", "blocked"]).optional().default("pending"),
-        note: z.string().optional(),
-      }),
-    )
-    .max(40)
-    .optional(),
-  updatedBy: z.string().optional(),
-});
-
-const CancelBodySchema = z.object({
-  sessionKey: z.string().min(1),
-  /** The turn is interrupted to redirect it, not to stop the work; a message follows. */
-  steer: z.boolean().optional(),
-});
-
-const PermissionResolveSchema = z.object({
-  requestId: z.string().min(1),
-  optionId: z.string().min(1),
-});
-
-const PermissionModeBodySchema = z.object({
-  mode: PermissionModeSchema,
-});
-
-const ResourceToggleSchema = z.object({
-  id: z.string().min(1),
-  enabled: z.boolean(),
-  /** Only for this agent; omitted = for every agent. */
-  agent: z.string().optional(),
-  cwd: z.string().optional(),
-  groupId: z.string().optional(),
-});
-
-const ResourceSaveRuleSchema = z.object({
-  name: z.string().min(1),
-  scope: z.enum(["project", "global"]),
-  content: z.string().min(1),
-  cwd: z.string().optional(),
-  groupId: z.string().optional(),
-});
-
-const ResourceDeleteRuleSchema = z.object({
-  id: z.string().min(1),
-  cwd: z.string().optional(),
-  groupId: z.string().optional(),
-});
-
-const ResourceSyncSchema = z.object({
-  cwd: z.string().optional(),
-  groupId: z.string().optional(),
-});
-
-const WorktreeMergeBodySchema = z.object({
-  sessionKey: z.string().min(1),
-  cleanup: z.boolean().optional().default(true),
-});
-
-const WorktreeDiscardBodySchema = z.object({
-  sessionKey: z.string().min(1),
-});
-
-const ArtifactCreateSchema = z.object({
-  groupId: z.string().optional(),
-  sessionKey: z.string().optional(),
-  agent: AgentIdSchema.optional(),
-  title: z.string().min(1),
-  kind: z.enum(["html", "svg", "mermaid"]).optional().default("html"),
-  content: z.string().min(1),
-  height: z.number().int().min(140).max(900).optional(),
-  openWindow: z.boolean().optional(),
-});
-
-const QuestionAskSchema = z.object({
-  groupId: z.string().optional(),
-  sessionKey: z.string().optional(),
-  agent: AgentIdSchema.optional(),
-  title: z.string().optional(),
-  questions: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        question: z.string().min(1),
-        type: z.enum(["single", "multi", "text"]).optional().default("single"),
-        options: z.array(z.string()).optional(),
-        placeholder: z.string().optional(),
-      }),
-    )
-    .min(1),
-  timeoutSeconds: z.number().min(5).max(600).optional(),
-});
-
-const QuestionResolveSchema = z.object({
-  questionId: z.string().min(1),
-  answers: z.record(z.string(), z.unknown()).optional().default({}),
-  cancelled: z.boolean().optional().default(false),
-});
-
-const AgentSaveSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().optional(),
-  color: z.string().optional(),
-  darkColor: z.string().optional(),
-  description: z.string().optional(),
-  enabled: z.boolean().optional(),
-  command: z.string().optional(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  defaultModel: z.string().optional(),
-  defaultEffort: z.string().optional(),
-  models: z.array(z.string()).optional(),
-});
-
-const AgentToggleSchema = z.object({
-  id: z.string().min(1),
-  enabled: z.boolean(),
-});
-
-const AgentIdOnlySchema = z.object({
-  id: z.string().min(1),
-});
-
-const DefaultLeadSchema = z.object({
-  id: z.string().min(1).nullable().optional(),
-});
-
-const WorkspaceCwdSchema = z.object({
-  cwd: z.string().min(1),
-  groupId: z.string().optional(),
-});
-
-const WorkspacePickSchema = z.object({
-  initialDir: z.string().optional(),
-});
-
-/** Raster app icons shipped next to the UI files; anything else under /ui/icon* is a 404. */
 const UI_ICON_FILES: Record<string, string> = {
   "icon-32.png": "image/png",
   "icon-64.png": "image/png",
@@ -583,165 +223,6 @@ const UI_SCENE_FILES: Record<string, string> = {
  * Markup that renders a Mermaid diagram with the library served by the hub itself (no CDN).
  * If the source does not parse, the error and the source are shown instead of a blank card.
  */
-function buildMermaidMarkup(source: string, preferDark?: boolean): string {
-  const escaped = source.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const darkExpr =
-    preferDark === true
-      ? "true"
-      : preferDark === false
-        ? "false"
-        : "window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches";
-  return `<div id="mmd-out" class="mmd-out"></div>
-    <pre id="mmd-src" class="mermaid-src" hidden>${escaped}</pre>
-    <script src="/ui/vendor/mermaid.min.js"></script>
-    <script>
-    (async function () {
-      var src = document.getElementById("mmd-src");
-      var out = document.getElementById("mmd-out");
-      try {
-        var dark = ${darkExpr};
-        mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral" });
-        var result = await mermaid.render("mmd-svg", src.textContent);
-        out.innerHTML = result.svg;
-      } catch (err) {
-        var errorBox = document.createElement("div");
-        errorBox.className = "mmd-error";
-        errorBox.textContent = ${JSON.stringify(t("mermaidRenderError"))} + String(err && err.message ? err.message : err);
-        out.replaceChildren(errorBox);
-        src.hidden = false;
-      }
-    })();
-    </script>`;
-}
-
-interface ArtifactThemeOptions {
-  theme?: string;
-  skin?: string;
-}
-
-function buildArtifactThemeCss(opts?: ArtifactThemeOptions): { cssVars: string; colorScheme: string; dark: boolean } {
-  const dark = opts?.theme === "dark";
-  const skin = opts?.skin || "classic";
-  if (skin === "roundtable") {
-    if (dark) {
-      return {
-        dark: true,
-        colorScheme: "dark",
-        cssVars: `--bg: #171512; --card: #211e1a; --ink: #ede6d6; --muted: #a69c8a; --line: #3b352c; --accent: #c9a45c;`,
-      };
-    }
-    return {
-      dark: false,
-      colorScheme: "light",
-      cssVars: `--bg: #f3f1ea; --card: #fbfaf5; --ink: #221f19; --muted: #676053; --line: #cfc8b8; --accent: #1d6b47;`,
-    };
-  }
-  if (dark) {
-    return {
-      dark: true,
-      colorScheme: "dark",
-      cssVars: `--bg: #14171a; --card: #1d2226; --ink: #e8edf2; --muted: #98a3af; --line: #2f373f; --accent: #3cb882;`,
-    };
-  }
-  return {
-    dark: false,
-    colorScheme: "light",
-    cssVars: `--bg: #f3f2ec; --card: #faf9f5; --ink: #151514; --muted: #56564f; --line: #c4c2b6; --accent: #0d7148;`,
-  };
-}
-
-function buildArtifactHtmlDocument(artifact: ArtifactRecord, opts?: ArtifactThemeOptions): string {
-  const safeTitle = artifact.title.replace(/[<>&"]/g, (c) =>
-    c === "<" ? "&lt;" : c === ">" ? "&gt;" : c === "&" ? "&amp;" : "&quot;",
-  );
-  const themeStyle = buildArtifactThemeCss(opts);
-  let bodyMarkup = artifact.content;
-  const trimmed = artifact.content.trim();
-  if (artifact.kind === "svg" && !/<svg[\s>]/i.test(trimmed)) {
-    bodyMarkup = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300">${artifact.content}</svg>`;
-  } else if (artifact.kind === "mermaid") {
-    bodyMarkup = buildMermaidMarkup(trimmed, opts?.theme ? themeStyle.dark : undefined);
-  }
-
-  // If the HTML already defines a full <html> document, inject theme variables & height reporter cleanly
-  const themeInjectTag = `<style id="__rtm_theme_vars">
-    :root {
-      color-scheme: ${themeStyle.colorScheme};
-      ${themeStyle.cssVars}
-      --background: var(--bg);
-      --foreground: var(--ink);
-      --border: var(--line);
-    }
-  </style>`;
-  const resizeScript = `<script>
-  (function(){
-    function report(){
-      var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0);
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ __hubArtifactId: ${JSON.stringify(artifact.artifactId)}, height: h }, "*");
-      }
-    }
-    window.addEventListener("load", report);
-    if (typeof ResizeObserver !== "undefined") {
-      try { new ResizeObserver(report).observe(document.documentElement); } catch (e) {}
-    }
-    setTimeout(report, 120);
-  })();
-  </script>`;
-
-  if (/<html[\s>]/i.test(trimmed)) {
-    let doc = trimmed;
-    if (doc.includes("</head>")) {
-      doc = doc.replace("</head>", `${themeInjectTag}\n</head>`);
-    }
-    return doc.includes("</body>")
-      ? doc.replace("</body>", `${resizeScript}\n</body>`)
-      : `${doc}\n${resizeScript}`;
-  }
-
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeTitle}</title>
-  <style>
-    :root {
-      color-scheme: ${themeStyle.colorScheme};
-      ${themeStyle.cssVars}
-      --background: var(--bg);
-      --foreground: var(--ink);
-      --border: var(--line);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 16px;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-      font-size: 14px;
-      line-height: 1.55;
-    }
-    .mmd-out { overflow: auto; text-align: center; }
-    .mmd-out svg { max-width: 100%; height: auto; }
-    .mmd-error { color: #b42318; font-size: 13px; margin-bottom: 8px; text-align: left; }
-    pre.mermaid-src, pre.mermaid {
-      padding: 12px;
-      background: var(--card);
-      border: 1px solid var(--line);
-      font-family: "JetBrains Mono", Consolas, monospace;
-      overflow-x: auto;
-    }
-  </style>
-</head>
-<body>
-${bodyMarkup}
-${resizeScript}
-</body>
-</html>`;
-}
-
 function createEmptyTotals(): SessionUsageTotals {
   return {
     turns: 0,
@@ -757,6 +238,8 @@ function createEmptyTotals(): SessionUsageTotals {
 
 export interface HubServerOptions {
   baseCwd: string;
+  /** Access key for the workbench page. Defaults to RTM_UI_KEY, then the key saved in the data directory. */
+  uiKey?: string;
   port?: number;
   defaultLead?: AgentId;
   permissionMode?: PermissionMode;
@@ -775,26 +258,16 @@ export interface HubServerOptions {
   onAutoExit?: () => void;
 }
 
-export interface RuntimeFileInfo {
-  url: string;
-  port: number;
-  pid: number;
-  baseCwd: string;
-  startedAt: number;
-}
-
-export function readRuntimeFile(): RuntimeFileInfo | undefined {
-  if (!fs.existsSync(RUNTIME_FILE)) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(fs.readFileSync(RUNTIME_FILE, "utf8")) as RuntimeFileInfo;
-  } catch {
-    return undefined;
-  }
-}
+/** Requests made with an agent token; their bodies get the caller's identity from the token. */
+const agentRequests = new WeakMap<IncomingMessage, { pathname: string; identity: AgentIdentity; auth: HubAuth }>();
 
 async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): Promise<unknown> {
+  const body = await readRawJsonBody(req, maxBytes);
+  const agentRequest = agentRequests.get(req);
+  return agentRequest ? agentRequest.auth.bindIdentity(agentRequest.pathname, body, agentRequest.identity) : body;
+}
+
+async function readRawJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
@@ -903,6 +376,7 @@ export class AgentHubServer {
     return this._baseCwd;
   }
   readonly pool = new AcpPool();
+  private readonly auth: HubAuth;
   readonly registry: AgentRegistry;
   private readonly agentQuota = new AgentQuotaReader();
   private readonly settings: HubSettings = loadHubSettings();
@@ -1044,6 +518,15 @@ export class AgentHubServer {
     this.autoExitOnWindowClose = options.autoExitOnWindowClose ?? false;
     this.autoExitGraceMs = options.autoExitGraceMs ?? 5000;
     this.onAutoExit = options.onAutoExit;
+    // A hub that publishes itself (runtime file) keeps one key across restarts, so an open
+    // window stays signed in. Throwaway hubs get a key that lives only as long as they do.
+    this.auth = new HubAuth(
+      options.uiKey?.trim() ||
+        (this.writeRuntimeFile
+          ? installUiKey(installDataDir(PROJECT_ROOT))
+          : process.env.RTM_UI_KEY?.trim() || randomBytes(24).toString("base64url")),
+    );
+    this.pool.setPeerTokenIssuer((identity) => this.auth.issueAgentToken(identity));
     this.registry = new AgentRegistry(this.baseCwd, { persistCache: this.writeRuntimeFile });
     this.resources = new SharedResourceManager(this.baseCwd);
     this.resources.setAgentRegistry(this.registry);
@@ -1079,7 +562,12 @@ export class AgentHubServer {
     this.ledgers.set(initialGroup.groupId, new ThreadLedger());
 
     if (options.persistState ?? (Boolean(options.stateFile) || this.writeRuntimeFile)) {
-      this.stateStore = new HubStateStore(options.stateFile ?? STATE_FILE, () => this.collectPersistedState());
+      this.stateStore = new HubStateStore(
+        options.stateFile ?? STATE_FILE,
+        () => this.collectPersistedState(),
+        (messageId) => this.messages.get(messageId),
+        (warning) => this.broadcast({ type: "storage_warning", warning, timestamp: Date.now() }),
+      );
       this.restorePersistedState();
     }
 
@@ -1093,6 +581,9 @@ export class AgentHubServer {
             : "";
       if (eventSessionKey.endsWith(TITLE_SESSION_SUFFIX)) {
         return;
+      }
+      if (event.type === "session_updated" && event.session.status === "closed") {
+        this.auth.revokeAgentToken(event.session.sessionKey);
       }
       if (event.type === "agent_chunk") {
         const active = this.activeAssistantBySession.get(event.sessionKey);
@@ -1671,6 +1162,16 @@ export class AgentHubServer {
 
   getUrl(): string {
     return this.url;
+  }
+
+  /** The key the workbench page signs in with. For launchers and scripts in this process. */
+  getUiKey(): string {
+    return this.auth.uiKey;
+  }
+
+  /** The address to open in a browser: the hub swaps the key in it for a cookie. */
+  getOpenUrl(): string {
+    return this.url ? withUiKey(this.url, this.auth.uiKey) : "";
   }
 
   getPort(): number {
@@ -2539,7 +2040,7 @@ export class AgentHubServer {
     }
     for (const [wtPath, wtBaseCwd] of worktreesToRemove) {
       try {
-        removeSessionWorktree(wtBaseCwd, wtPath);
+        await removeSessionWorktree(wtBaseCwd, wtPath);
       } catch {
         // Best-effort worktree removal; do not block deleting the group
       }
@@ -2582,6 +2083,7 @@ export class AgentHubServer {
         this.messages.delete(msgId);
       }
     }
+    this.stateStore?.dropGroup(groupId);
 
     if (candidateUploads.size > 0) {
       const stillReferenced = new Set<string>();
@@ -2698,7 +2200,7 @@ export class AgentHubServer {
       await this.pool.closeSession(sessionKey);
     }
 
-    removeSessionWorktree(baseCwd, worktreePath);
+    await removeSessionWorktree(baseCwd, worktreePath);
 
     if (nextRecord) {
       this.broadcast({
@@ -2730,6 +2232,13 @@ export class AgentHubServer {
       out.push(cloneMessage(msg));
     }
     return out;
+  }
+
+  /** Tasks that have at least one message; lets the page tell an untouched task from one not loaded yet. */
+  private listGroupIdsWithMessages(): string[] {
+    const ids = new Set<string>();
+    for (const msg of this.messages.values()) ids.add(msg.groupId);
+    return [...ids];
   }
 
   exportGroupMarkdown(groupId: string): { filename: string; markdown: string } {
@@ -2900,6 +2409,7 @@ export class AgentHubServer {
 
   private upsertMessage(msg: ChatMessageRecord): ChatMessageRecord {
     this.messages.set(msg.messageId, msg);
+    this.stateStore?.markMessage(msg);
     const cloned = cloneMessage(msg);
     this.broadcast({
       type: "message_upserted",
@@ -2909,7 +2419,7 @@ export class AgentHubServer {
     return cloned;
   }
 
-  private collectPersistedState(): Omit<PersistedHubState, "version" | "savedAt"> {
+  private collectPersistedState(): PersistedIndexState {
     const live = this.pool.listSessions().filter((s) => !s.sessionKey.endsWith(TITLE_SESSION_SUFFIX));
     const liveKeys = new Set(live.map((s) => s.sessionKey));
     return {
@@ -2917,7 +2427,6 @@ export class AgentHubServer {
       groupCounter: this.groupCounter,
       groups: [...this.groups.values()],
       ledgers: [...this.ledgers.entries()].map(([groupId, ledger]) => ({ groupId, ...ledger.exportState() })),
-      messages: [...this.messages.values()],
       tasks: [...this.tasks.values()],
       artifacts: [...this.artifacts.values()],
       workflows: this.workflows.list(),
@@ -2974,26 +2483,31 @@ export class AgentHubServer {
       : [...this.groups.keys()][0]!;
     this.groupCounter = Math.max(state.groupCounter || 1, this.groups.size);
 
-    let compactedPersistedTools = false;
     for (const msg of state.messages ?? []) {
       const group = this.groups.get(msg.groupId);
       if (!group) continue;
+      // Only messages this pass actually changed are written again.
+      let changed = false;
       if (group.board && msg.role === "user" && msg.streamKey === `lead:${msg.groupId}` && !msg.boardDispatch) {
         const legacy = readLegacyBoardDispatch(msg.text, group.board.brief);
         if (legacy) {
           msg.text = group.board.brief;
           msg.boardDispatch = legacy;
+          changed = true;
         }
       }
       if (msg.status === "streaming") {
         msg.status = "cancelled";
         msg.completedAt = msg.completedAt ?? Date.now();
+        changed = true;
       }
       if (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+        const sizeBefore = JSON.stringify(msg.toolCalls).length;
         msg.toolCalls = msg.toolCalls.map((tc) => compactToolCall(tc));
-        compactedPersistedTools = true;
+        if (JSON.stringify(msg.toolCalls).length !== sizeBefore) changed = true;
       }
       this.messages.set(msg.messageId, msg);
+      if (changed) this.stateStore?.markMessage(msg);
     }
     for (const task of state.tasks ?? []) {
       if (!this.groups.has(task.groupId)) continue;
@@ -3028,9 +2542,6 @@ export class AgentHubServer {
         this.telemetryByAgent[agent] = { ...createEmptyTotals(), ...totals };
       }
       this.recentTurns = (state.telemetry.recentTurns ?? []).slice(-200);
-    }
-    if (compactedPersistedTools) {
-      this.stateStore?.schedule();
     }
   }
 
@@ -3345,7 +2856,11 @@ export class AgentHubServer {
     });
   }
 
-  private createSnapshot(): HubEvent {
+  /**
+   * The full state a page needs on connect. Messages are sent for one task only (the one the
+   * page has open); the rest are fetched from /api/messages when the user switches to them.
+   */
+  private createSnapshot(messagesForGroupId?: string): HubEvent {
     const ledger: ReturnType<ThreadLedger["getAllTurns"]> = [];
     for (const [groupId, groupLedger] of this.ledgers.entries()) {
       for (const turn of groupLedger.getAllTurns()) {
@@ -3377,8 +2892,11 @@ export class AgentHubServer {
       })),
       pendingQuestions: this.listPendingQuestions(),
       memory: this.memory.get(),
+      storageWarnings: this.stateStore?.getWarnings() ?? [],
       ledger,
-      messages: this.getMessages(),
+      messages: messagesForGroupId ? this.getMessages({ groupId: messagesForGroupId }) : [],
+      messagesGroupId: messagesForGroupId,
+      messageGroupIds: this.listGroupIdsWithMessages(),
       artifacts: this.listArtifacts(),
       telemetry: this.getTelemetrySnapshot(),
       resourceBudgets: this.resources.getAgentBudgets(this.baseCwd),
@@ -3616,13 +3134,24 @@ export class AgentHubServer {
     });
   }
 
-  private inspectWorkflowStepWorkspace(groupId: string, worktreePath?: string): string | undefined {
-    if (!worktreePath) {
-      return undefined;
-    }
+  /**
+   * What a reviewer is shown of a step's worktree. The workflow engine asks for it from
+   * synchronous code, so it is read when the step's task finishes (see dispatchPeerTask) and
+   * served from memory here.
+   */
+  private inspectWorkflowStepWorkspace(_groupId: string, worktreePath?: string): string | undefined {
+    return worktreePath ? this.worktreeInspections.get(path.resolve(worktreePath)) : undefined;
+  }
+
+  private async refreshWorktreeInspection(groupId: string, worktreePath: string): Promise<void> {
     const baseCwd = this.groups.get(groupId)?.cwd ?? this.baseCwd;
+    const text = await this.describeWorktree(baseCwd, worktreePath);
+    this.worktreeInspections.set(path.resolve(worktreePath), text);
+  }
+
+  private async describeWorktree(baseCwd: string, worktreePath: string): Promise<string> {
     try {
-      const info = inspectWorktreeChanges(baseCwd, worktreePath);
+      const info = await inspectWorktreeChanges(baseCwd, worktreePath);
       const parts: string[] = [`Branch: ${info.branch} (worktree: ${worktreePath})`];
       parts.push(
         info.statusLines.length > 0 ? `Status:\n${info.statusLines.join("\n")}` : "Status: clean",
@@ -3638,6 +3167,8 @@ export class AgentHubServer {
       return summarizeWorkspaceChanges(worktreePath);
     }
   }
+
+  private readonly worktreeInspections = new Map<string, string>();
 
   private async runWorkflowStepGate(
     groupId: string,
@@ -4206,6 +3737,7 @@ export class AgentHubServer {
     const existing = this.messages.get(msgId);
     if (!existing) return;
     this.messages.delete(msgId);
+    this.stateStore?.markMessageDeleted(existing.groupId, msgId);
     this.broadcast({
       type: "message_deleted",
       groupId: existing.groupId,
@@ -4896,11 +4428,14 @@ export class AgentHubServer {
       : this.pool.runTurn(turnOptions);
 
     void turnPromise
-      .then((res) => {
+      .then(async (res) => {
         task.outputText = res.outputText;
         task.worktreePath = res.isWorktree ? res.effectiveCwd : undefined;
         task.branch = res.branch;
-        task.workspaceSummary = summarizeWorkspaceChanges(res.effectiveCwd);
+        task.workspaceSummary = await summarizeWorkspaceChanges(res.effectiveCwd);
+        if (task.worktreePath) {
+          await this.refreshWorktreeInspection(task.groupId, task.worktreePath).catch(() => {});
+        }
         if (res.stopReason === "cancelled") {
           this.settleInterruptedTask(task);
         } else {
@@ -5058,6 +4593,38 @@ export class AgentHubServer {
       return;
     }
 
+    // The launcher opens `/?k=<key>`: the key becomes a cookie and leaves the address bar.
+    if (method === "GET" && pathname === "/" && this.auth.isUiKey(reqUrl.searchParams.get("k"))) {
+      reqUrl.searchParams.delete("k");
+      res.writeHead(302, {
+        Location: `/${reqUrl.search}`,
+        "Set-Cookie": this.auth.cookieHeader(this.port),
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
+    const caller = this.auth.identify(req, this.port);
+    if (!isPublicPath(method, pathname)) {
+      if (!caller || (pathname === "/" && caller.role !== "ui")) {
+        if (method === "GET" && pathname === "/") {
+          res.writeHead(401, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(renderKeyGatePage(getLocale()));
+        } else {
+          sendJson(res, 401, { ok: false, error: "Not signed in. Open the workbench from RTM." });
+        }
+        return;
+      }
+      if (caller.role === "agent") {
+        if (!this.auth.agentMayCall(method, pathname, caller.identity)) {
+          sendJson(res, 403, { ok: false, error: "This route is not open to agent sessions." });
+          return;
+        }
+        agentRequests.set(req, { pathname, identity: caller.identity, auth: this.auth });
+      }
+    }
+
     try {
       if (method === "GET" && pathname === "/") {
         // Icon URLs carry a version taken from the files, so a replaced icon is fetched again
@@ -5209,6 +4776,11 @@ export class AgentHubServer {
       }
 
       if (method === "GET" && pathname === "/api/health") {
+        if (!caller) {
+          // Unsigned callers (the launcher looking for a running hub) only learn that it is up.
+          sendJson(res, 200, { ok: true, url: this.url, port: this.port });
+          return;
+        }
         const groupId = reqUrl.searchParams.get("groupId") || undefined;
         sendJson(res, 200, {
           ok: true,
@@ -5226,6 +4798,16 @@ export class AgentHubServer {
           sessions: this.pool.listSessions(),
           agents: this.registry.listEnabledIds(),
         });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/messages") {
+        const groupId = reqUrl.searchParams.get("groupId") || "";
+        if (!this.groups.has(groupId)) {
+          sendJson(res, 404, { ok: false, error: "Unknown task" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, groupId, messages: this.getMessages({ groupId }) });
         return;
       }
 
@@ -5593,7 +5175,7 @@ export class AgentHubServer {
           throw new Error(t("missingSessionkeyParameter"));
         }
         const resolved = this.resolveSessionWorktreeTarget(sessionKey);
-        const inspection = inspectWorktreeChanges(resolved.baseCwd, resolved.worktreePath);
+        const inspection = await inspectWorktreeChanges(resolved.baseCwd, resolved.worktreePath);
         sendJson(res, 200, {
           ok: true,
           sessionKey,
@@ -5610,7 +5192,7 @@ export class AgentHubServer {
         if (resolved.session?.status === "busy" || resolved.session?.status === "starting") {
           throw new Error(t("thisSubsessionIsRunningStopItOr"));
         }
-        const mergeResult = mergeSessionWorktree(resolved.baseCwd, resolved.worktreePath);
+        const mergeResult = await mergeSessionWorktree(resolved.baseCwd, resolved.worktreePath);
         let cleaned = false;
         if (body.cleanup) {
           await this.cleanupSessionWorktree(body.sessionKey, resolved.baseCwd, resolved.worktreePath);
@@ -6123,18 +5705,22 @@ export class AgentHubServer {
         const hosts = [`127.0.0.1:${this.port}`, `localhost:${this.port}`, `[::1]:${this.port}`];
         const host = String(info.req.headers.host ?? "").toLowerCase();
         if (!hosts.includes(host)) return false;
-        return !info.origin || hosts.some((h) => `http://${h}` === String(info.origin).toLowerCase());
+        if (info.origin && !hosts.some((h) => `http://${h}` === String(info.origin).toLowerCase())) return false;
+        // Browsers sign in with the cookie; scripts, which cannot set one, pass the key as `?k=`.
+        const key = new URL(info.req.url ?? "/", "http://127.0.0.1").searchParams.get("k");
+        return this.auth.identify(info.req, this.port)?.role === "ui" || this.auth.isUiKey(key);
       },
     });
     this.wss = wss;
-    wss.on("connection", (ws) => {
+    wss.on("connection", (ws, req) => {
       this.hadWsClient = true;
       if (this.autoExitTimer) {
         clearTimeout(this.autoExitTimer);
         this.autoExitTimer = undefined;
       }
       this.wsClients.add(ws);
-      ws.send(JSON.stringify(this.createSnapshot()));
+      const openGroupId = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("group") || "";
+      ws.send(JSON.stringify(this.createSnapshot(this.groups.has(openGroupId) ? openGroupId : undefined)));
       ws.on("close", () => {
         this.wsClients.delete(ws);
         if (this.autoExitOnWindowClose && this.hadWsClient && this.wsClients.size === 0) {
@@ -6215,7 +5801,15 @@ export class AgentHubServer {
 
   /** Writes pending state to disk now. For the moments when a normal stop() is not possible. */
   flushState(): void {
+    this.markStreamingMessagesForSave();
     this.stateStore?.flush();
+  }
+
+  /** Replies still streaming are only written at their end; on shutdown save what exists so far. */
+  private markStreamingMessagesForSave(): void {
+    for (const msg of this.activeAssistantBySession.values()) {
+      this.stateStore?.markMessage(msg);
+    }
   }
 
   async stop(): Promise<void> {
@@ -6235,6 +5829,7 @@ export class AgentHubServer {
     }
     this.permissionGroupByRequestId.clear();
     // Save before the sessions are torn down, so they are recorded as they were.
+    this.markStreamingMessagesForSave();
     this.stateStore?.flush();
     this.workflows.abortActiveGates();
     await this.pool.disposeAll();

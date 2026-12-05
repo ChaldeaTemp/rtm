@@ -10,6 +10,8 @@ import { createDesktopShortcut, planDesktopLaunch, saveDesktopPrefs } from "./de
 import { runRepl } from "./cli/repl.js";
 import { openInteractiveWindow } from "./ui/launcher.js";
 import { appendCrashLog, superviseDesktop, SUPERVISED_ENV } from "./supervisor.js";
+import { installUiKey, withUiKey } from "./hub/auth.js";
+import { installDataDir } from "./hub/data-dir.js";
 
 function parseCliFlags(argv: string[]): {
   command?: string;
@@ -149,7 +151,9 @@ async function main(): Promise<void> {
     }
     if (plan.reuseUrl) {
       // Already running: a second launch only brings up another window.
-      if (!opts.noOpen) openInteractiveWindow(plan.reuseUrl, true);
+      if (!opts.noOpen) {
+        openInteractiveWindow(withUiKey(plan.reuseUrl, installUiKey(installDataDir(PROJECT_ROOT))), true);
+      }
       console.log(t("cliAlreadyRunning", plan.reuseUrl));
       return;
     }
@@ -245,7 +249,7 @@ async function main(): Promise<void> {
     if (opts.desktopMode) {
       console.log(`RTM desktop server listening at ${url} (cwd: ${hub.baseCwd})`);
       if (opts.openUi && !opts.noOpen) {
-        const launched = openInteractiveWindow(url, true);
+        const launched = openInteractiveWindow(hub.getOpenUrl(), true);
         console.log(t("cliInteractiveOpened", launched.mode, url));
       }
       await new Promise<void>(() => {});
@@ -253,7 +257,7 @@ async function main(): Promise<void> {
     }
 
     if (opts.openUi && !opts.noOpen) {
-      const launched = openInteractiveWindow(url, true);
+      const launched = openInteractiveWindow(hub.getOpenUrl(), true);
       console.log(t("cliInteractiveOpened", launched.mode, url));
     }
 

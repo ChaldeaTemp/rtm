@@ -137,7 +137,7 @@ async function main(): Promise<void> {
 
     // WS snapshot includes boardCards and defaultTitleNumber
     const snapshot = await new Promise<Json>((resolve, reject) => {
-      const ws = new WebSocket(`${url.replace(/^http/, "ws")}/ws`);
+      const ws = new WebSocket(`${url.replace(/^http/, "ws")}/ws?k=${process.env.RTM_UI_KEY}`);
       const timer = setTimeout(() => {
         ws.close();
         reject(new Error("Timed out waiting for WS snapshot"));
@@ -442,7 +442,22 @@ async function main(): Promise<void> {
 
     const stateJsonRaw = fs.readFileSync(path.join(process.env.RTM_DATA_DIR!, "state.json"), "utf8");
     check("waiting state is never persisted to disk", !/"waiting"\s*:/.test(stateJsonRaw) && !/"waitingReason"\s*:/.test(stateJsonRaw));
+    // Rebuild a version 1 state file (messages inline), which also exercises the migration.
     const legacyState = JSON.parse(stateJsonRaw);
+    const messagesDir = path.join(process.env.RTM_DATA_DIR!, "messages");
+    const savedMessages = new Map<string, Json>();
+    for (const name of fs.readdirSync(messagesDir)) {
+      for (const line of fs.readFileSync(path.join(messagesDir, name), "utf8").split("\n")) {
+        if (!line) continue;
+        const entry = JSON.parse(line);
+        if (entry.m) savedMessages.set(entry.m.messageId, entry.m);
+        else if (entry.d) savedMessages.delete(entry.d);
+      }
+    }
+    check("messages are stored per task, outside the index", !("messages" in legacyState) && savedMessages.size > 0);
+    legacyState.version = 1;
+    legacyState.messages = [...savedMessages.values()];
+    fs.rmSync(messagesDir, { recursive: true, force: true });
     const oldDispatch = legacyState.messages.find((m: Json) => m.groupId === running && m.role === "user");
     const visibleBrief = oldDispatch.text;
     oldDispatch.text = buildBoardPrompt(visibleBrief, "legacy review note");

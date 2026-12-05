@@ -628,11 +628,22 @@ export interface MemoryStatus {
   sampledAt: number;
 }
 
+/** Something about the saved data the user should know (see hub/state-store.ts). */
+export interface StorageWarning {
+  kind: "load-corrupt" | "load-unsupported" | "restored-from-backup" | "save-failed";
+  /** Where the unreadable file was moved to, when it was. */
+  movedTo?: string;
+  detail?: string;
+  at: number;
+}
+
 export type HubEvent =
   | { type: "memory_status"; memory: MemoryStatus; timestamp: number }
+  | { type: "storage_warning"; warning: StorageWarning; timestamp: number }
   | {
       type: "snapshot";
       memory?: MemoryStatus;
+      storageWarnings?: StorageWarning[];
       defaultGroupId: string;
       settings?: HubSettings;
       workflows?: WorkflowRecord[];
@@ -655,7 +666,11 @@ export type HubEvent =
       pendingQuestions: PendingUserQuestion[];
       artifacts: ArtifactRecord[];
       ledger: LedgerTurn[];
+      /** Messages of one task only, see `messagesGroupId`; the others come from /api/messages. */
       messages: ChatMessageRecord[];
+      messagesGroupId?: string;
+      /** Tasks that have messages at all. */
+      messageGroupIds?: string[];
       telemetry: TelemetrySnapshot;
       resourceBudgets: AgentResourceBudget[];
       modelCatalogs: Record<string, AgentModelCatalog>;

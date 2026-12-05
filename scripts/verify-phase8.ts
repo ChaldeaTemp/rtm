@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   let ws: WebSocket | undefined;
 
   try {
-    ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
+    ws = new WebSocket(url.replace(/^http/, "ws") + `/ws?k=${process.env.RTM_UI_KEY}`);
     await new Promise<void>((resolve, reject) => {
       ws!.once("open", () => resolve());
       ws!.once("error", (err) => reject(err));

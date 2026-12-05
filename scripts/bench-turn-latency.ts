@@ -16,7 +16,7 @@ const warmWaitMs = Number(process.env.BENCH_WARM_WAIT_MS || 3000);
 
 const hub = new AgentHubServer({ baseCwd: process.cwd(), port, strictPort: true, writeRuntimeFile: false });
 const url = await hub.start(port);
-const ws = new WebSocket(`${url.replace("http", "ws")}/ws`);
+const ws = new WebSocket(`${url.replace("http", "ws")}/ws?k=${process.env.RTM_UI_KEY}`);
 await new Promise<void>((resolve, reject) => {
   ws.on("open", () => resolve());
   ws.on("error", reject);

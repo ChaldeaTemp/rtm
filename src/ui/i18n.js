@@ -57,7 +57,7 @@ export function displayMessageText(message) {
 
 export function localizeDocument() {
   document.documentElement.lang = getLocale();
-  for (const element of document.querySelectorAll("[data-i18n]")) {
+  for (const element of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-i18n]"))) {
     element.textContent = t(element.dataset.i18n);
   }
   for (const attr of localizedAttributes) {
@@ -68,8 +68,17 @@ export function localizeDocument() {
   }
 }
 
+let signedOut = false;
+
 export function apiFetch(input, options) {
   const headers = new Headers(options?.headers);
   headers.set("Accept-Language", getLocale());
-  return fetch(input, { ...options, headers });
+  return fetch(input, { ...options, headers }).then((res) => {
+    // The sign-in cookie is gone or no longer matches: the hub's own page explains what to do.
+    if (res.status === 401 && !signedOut) {
+      signedOut = true;
+      location.replace("/");
+    }
+    return res;
+  });
 }

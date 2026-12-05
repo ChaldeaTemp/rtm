@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkPortAvailable, findAvailablePort, pickNativeDirectory } from "./hub/port-finder.js";
-import { PROJECT_ROOT } from "./hub/process-tree.js";
-import { readRuntimeFile } from "./hub/server.js";
+import { checkPortAvailable, findAvailablePort } from "./hub/port-finder.js";
+import { pickNativeDirectory } from "./hub/native-dialog.js";
+import { PROJECT_ROOT } from "./hub/paths.js";
+import { readRuntimeFile } from "./hub/runtime-file.js";
 import { installDataDir } from "./hub/data-dir.js";
 
 /**

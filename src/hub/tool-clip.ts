@@ -7,9 +7,23 @@ export const MAX_TOOL_INPUT_STRING_CHARS = 2_000;
 export const MAX_TOOL_INPUT_JSON_CHARS = 4_000;
 export const MAX_TOOL_LOCATIONS = 20;
 
+/** The note clipHeadTail leaves where it cut. */
+const CLIP_MARK = /\n\.\.\. \[已省略中间 \d+ 字符，原长 \d+ 字符\] \.\.\.\n/;
+/** A clipped text is its limit plus the note; anything within this margin was clipped before. */
+const CLIP_MARK_ALLOWANCE = 64;
+
+function isAlreadyClipped(text: string, limit: number): boolean {
+  return text.length <= limit + CLIP_MARK_ALLOWANCE && CLIP_MARK.test(text);
+}
+
 export function clipHeadTail(text: string, limit: number): { value: string; truncated: boolean } {
   if (text.length <= limit) {
     return { value: text, truncated: false };
+  }
+  // Saved tool calls go through here again on every restart; cutting a cut text a second time
+  // would lose a little more each time.
+  if (isAlreadyClipped(text, limit)) {
+    return { value: text, truncated: true };
   }
   const safeLimit = Math.max(0, limit);
   const head = Math.min(text.length, Math.ceil(safeLimit * 0.6));
@@ -99,6 +113,10 @@ function sanitize(val: unknown, depth: number, ancestors: Set<object>): unknown 
 
 export function compactToolRawInput(rawInput: unknown): unknown {
   if (rawInput === undefined || rawInput === null) {
+    return rawInput;
+  }
+  // An input that was serialized and clipped on an earlier pass is kept as it is.
+  if (typeof rawInput === "string" && isAlreadyClipped(rawInput, MAX_TOOL_INPUT_JSON_CHARS)) {
     return rawInput;
   }
   const compacted = sanitize(rawInput, 0, new Set<object>());

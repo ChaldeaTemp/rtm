@@ -12,6 +12,8 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "typecheck:ui": "tsc -p tsconfig.ui.json",
+    "test": "tsx --test test/*.test.ts",
     "start": "tsx src/index.ts",
     "ui": "tsx src/index.ts --ui",
     "desktop": "tsx src/index.ts desktop",
@@ -31,7 +33,7 @@
     "verify:scene-config": "tsx scripts/verify-scene-config.ts",
     "verify:release": "tsx scripts/verify-release.ts",
     "fixture:classic-board": "tsx scripts/fixture-classic-board.ts",
-    "verify:mock": "tsc --noEmit && tsx scripts/verify-walkthrough.ts && tsx scripts/verify-robustness.ts && tsx scripts/verify-board.ts && tsx scripts/verify-classic-board.ts && tsx scripts/verify-scene-config.ts && tsx scripts/verify-release.ts"
+    "verify:mock": "tsc --noEmit && tsc -p tsconfig.ui.json && tsx --test test/*.test.ts && tsx scripts/verify-walkthrough.ts && tsx scripts/verify-robustness.ts && tsx scripts/verify-board.ts && tsx scripts/verify-classic-board.ts && tsx scripts/verify-scene-config.ts && tsx scripts/verify-release.ts"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.106.0",

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { PROJECT_ROOT } from "../hub/process-tree.js";
+import { PROJECT_ROOT } from "../hub/paths.js";
 import { installDataDir } from "../hub/data-dir.js";
 
 const WINDOWS_APP_BROWSERS = [

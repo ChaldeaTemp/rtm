@@ -4,12 +4,13 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { ALL_AGENTS, type AdapterHealth, type AgentDefinition, type AgentId } from "../types.js";
 import { installDataDir } from "./data-dir.js";
 
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const PROJECT_ROOT = path.resolve(THIS_DIR, "../..");
+import { PROJECT_ROOT } from "./paths.js";
+
+// Re-exported for the modules that have always taken it from here.
+export { PROJECT_ROOT };
 const LOCAL_SECRETS_FILE = path.join(installDataDir(PROJECT_ROOT), "secrets.json");
 
 export interface ResolvedCommand {
@@ -370,6 +371,8 @@ export function resolvePeerMcpLaunch(params: {
   callerSession: string;
   depth: number;
   groupId?: string;
+  /** The session's own hub token; it only opens the routes the workbench tools use. */
+  token?: string;
 }): { command: string; args: string[] } {
   const tsxCli = path.join(PROJECT_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
   const mcpTs = path.join(PROJECT_ROOT, "src", "mcp", "peer-mcp-server.ts");
@@ -385,6 +388,7 @@ export function resolvePeerMcpLaunch(params: {
     "--depth",
     String(params.depth),
     ...extraGroupArgs,
+    ...(params.token ? ["--token", params.token] : []),
   ];
 
   const jsExists = fs.existsSync(mcpJs);

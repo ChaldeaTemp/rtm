@@ -1,0 +1,29 @@
+{
+  // Type-checks the browser modules (plain JS, served as written, no build step).
+  // Run with `npm run typecheck:ui`. The files listed are the ones that pass today; the
+  // large page scripts (app.js, panels.js, board*.js, interactive.js, mcp.js) still report
+  // DOM-typing errors and join the list as they are cleaned up.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": [
+    "types/ui-globals.d.ts",
+    "src/ui/locale.js",
+    "src/ui/messages.js",
+    "src/ui/i18n.js",
+    "src/ui/markdown.js",
+    "src/ui/task-view.js",
+    "src/ui/board-classic-model.js",
+    "src/ui/board-scene-config.js",
+    "src/ui/board-roundtable-globe.js"
+  ]
+}

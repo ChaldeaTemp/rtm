@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Data
+
+- Chat messages are saved per task (`.rtm/messages/<task>.jsonl`, append-only) instead of inside
+  `state.json`, so a save no longer rewrites the whole history. An existing `state.json` is
+  migrated on first start and kept as `state.v1-backup.json`.
+- A state file that cannot be read is moved aside (`state.corrupt-…json`) and reported in the
+  workbench instead of being overwritten; the last good index is kept as `state.bak.json` and
+  used when the current one is damaged. Failing saves are reported too.
+- The page loads the messages of the open task only; other tasks load when opened.
+- Clipped tool output is no longer clipped again on every restart.
+
+### Access
+
+- The workbench and its API need an access key. RTM's own launchers pass it for you; an
+  address opened by hand shows where to get it. `rtm` prints the keyed address at start.
+- Each agent session calls the hub with its own token, limited to the workbench tools. An
+  agent can no longer change the approval mode or answer its own permission request over
+  HTTP, and cannot claim to be another agent.
+
+### Interface
+
+- Conversation: a narrower reading column; replies are unframed text, your own messages carry a
+  quiet fill.
+- Fewer nested frames in the sidebar and the inspector. Empty inspector sections start folded.
+- The sub-session tab strip shows only while a sub-session is open.
+- Task states use one colour each across the board, the sidebar and the detail badges.
+- Secondary text meets a 4.5:1 contrast ratio in every skin; the smallest labels are 12px.
+- Roundtable skin: gold is kept for the primary action and for what is waiting on you; the
+  board scene fades into its backdrop on wide windows.
+
+### Internals
+
+- Git operations for worktrees no longer block the hub while they run.
+- `npm test` runs unit tests; `npm run typecheck:ui` type-checks the first browser modules.
+
 ## 0.1.0 — 2026-11-17
 
 First public version.

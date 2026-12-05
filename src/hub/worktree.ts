@@ -1,7 +1,13 @@
 import { t } from "./i18n.js";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+// Every git call here is asynchronous: a slow repository must not stall the hub's event loop,
+// which is also streaming every agent's output to the page.
 
 export interface WorkspaceResolution {
   baseCwd: string;
@@ -10,12 +16,21 @@ export interface WorkspaceResolution {
   branch?: string;
 }
 
-function runGit(cwd: string, args: string[]): string {
-  return execFileSync("git", ["-C", cwd, ...args], {
+async function runGit(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
-  }).trim();
+  });
+  return stdout.trim();
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.promises.access(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeName(name: string): string {
@@ -26,39 +41,41 @@ function sanitizeName(name: string): string {
   return cleaned || "session";
 }
 
-function ensureWorktreeExclude(repoRoot: string): void {
+async function ensureWorktreeExclude(repoRoot: string): Promise<void> {
   const excludePath = path.join(repoRoot, ".git", "info", "exclude");
-  if (!fs.existsSync(path.dirname(excludePath))) {
+  if (!(await pathExists(path.dirname(excludePath)))) {
     return;
   }
-  const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
+  const existing = await fs.promises.readFile(excludePath, "utf8").catch(() => "");
   const lines = existing.split(/\r?\n/).map((line) => line.trim());
   if (!lines.includes(".rtm-worktrees/")) {
     const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-    fs.appendFileSync(excludePath, `${prefix}.rtm-worktrees/\n`, "utf8");
+    await fs.promises.appendFile(excludePath, `${prefix}.rtm-worktrees/\n`, "utf8");
   }
+}
+
+/** The workspace of a session that works directly in the task's directory. Needs no git. */
+export function sharedWorkspace(baseCwd: string): WorkspaceResolution {
+  const resolvedBase = path.resolve(baseCwd);
+  return { baseCwd: resolvedBase, effectiveCwd: resolvedBase, isWorktree: false };
 }
 
 /**
  * Resolves either a shared cwd or an isolated git worktree directory for a session.
  */
-export function ensureSessionWorkspace(
+export async function ensureSessionWorkspace(
   baseCwd: string,
   sessionName: string,
   isolateWorktree: boolean,
-): WorkspaceResolution {
+): Promise<WorkspaceResolution> {
   const resolvedBase = path.resolve(baseCwd);
   if (!isolateWorktree) {
-    return {
-      baseCwd: resolvedBase,
-      effectiveCwd: resolvedBase,
-      isWorktree: false,
-    };
+    return sharedWorkspace(baseCwd);
   }
 
   let repoRoot: string;
   try {
-    repoRoot = runGit(resolvedBase, ["rev-parse", "--show-toplevel"]);
+    repoRoot = await runGit(resolvedBase, ["rev-parse", "--show-toplevel"]);
   } catch (err) {
     throw new Error(
       `Cannot enable isolate_worktree because "${resolvedBase}" is not inside a git repository: ${err instanceof Error ? err.message : String(err)}`,
@@ -66,24 +83,24 @@ export function ensureSessionWorkspace(
   }
 
   try {
-    runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+    await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
   } catch {
     throw new Error(
       `Cannot enable isolate_worktree in "${repoRoot}" because the repository has no commits yet. Create an initial commit first.`,
     );
   }
 
-  ensureWorktreeExclude(repoRoot);
+  await ensureWorktreeExclude(repoRoot);
 
   const safeName = sanitizeName(sessionName);
   const worktreesRoot = path.join(repoRoot, ".rtm-worktrees");
   const targetDir = path.join(worktreesRoot, safeName);
   const branch = `agent-hub/${safeName}`;
 
-  if (fs.existsSync(targetDir)) {
+  if (await pathExists(targetDir)) {
     let activeBranch = branch;
     try {
-      activeBranch = runGit(targetDir, ["rev-parse", "--abbrev-ref", "HEAD"]) || branch;
+      activeBranch = await runGit(targetDir, ["rev-parse", "--abbrev-ref", "HEAD"]) || branch;
     } catch {
       // Keep expected branch name
     }
@@ -95,8 +112,8 @@ export function ensureSessionWorkspace(
     };
   }
 
-  fs.mkdirSync(worktreesRoot, { recursive: true });
-  runGit(repoRoot, ["worktree", "add", "-B", branch, targetDir, "HEAD"]);
+  await fs.promises.mkdir(worktreesRoot, { recursive: true });
+  await runGit(repoRoot, ["worktree", "add", "-B", branch, targetDir, "HEAD"]);
 
   return {
     baseCwd: resolvedBase,
@@ -125,13 +142,13 @@ export interface WorktreeMergeResult {
 
 const MAX_DIFF_CHARS = 60_000;
 
-function runGitWithBuffer(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024): string {
-  return execFileSync("git", ["-C", cwd, ...args], {
+async function runGitWithBuffer(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024): Promise<string> {
+  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
     maxBuffer,
-    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
+  return stdout;
 }
 
 function assertWorktreeInsideRepo(repoRoot: string, worktreePath: string): string {
@@ -155,21 +172,21 @@ function assertWorktreeInsideRepo(repoRoot: string, worktreePath: string): strin
  * Removes a previously created git worktree directory if it exists under .rtm-worktrees
  * (or legacy .agent-hub-worktrees), and best-effort deletes its `agent-hub/*` branch.
  */
-export function removeSessionWorktree(baseCwd: string, worktreePath: string): void {
-  const repoRoot = runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
+export async function removeSessionWorktree(baseCwd: string, worktreePath: string): Promise<void> {
+  const repoRoot = await runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
   const resolvedTarget = assertWorktreeInsideRepo(repoRoot, worktreePath);
   let branchName = "";
-  if (fs.existsSync(resolvedTarget)) {
+  if (await pathExists(resolvedTarget)) {
     try {
-      branchName = runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      branchName = await runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]);
     } catch {
       // Ignore branch detection errors
     }
   }
   try {
-    runGit(repoRoot, ["worktree", "remove", "--force", resolvedTarget]);
+    await runGit(repoRoot, ["worktree", "remove", "--force", resolvedTarget]);
   } catch (err) {
-    if (fs.existsSync(resolvedTarget)) {
+    if (await pathExists(resolvedTarget)) {
       throw err;
     }
   }
@@ -178,7 +195,7 @@ export function removeSessionWorktree(baseCwd: string, worktreePath: string): vo
     branchName.startsWith("agent-hub/") ? branchName : fallbackBranch;
   if (targetBranch.startsWith("agent-hub/")) {
     try {
-      runGit(repoRoot, ["branch", "-D", targetBranch]);
+      await runGit(repoRoot, ["branch", "-D", targetBranch]);
     } catch {
       // Branch may already be deleted or checked out elsewhere
     }
@@ -189,25 +206,25 @@ export function removeSessionWorktree(baseCwd: string, worktreePath: string): vo
  * Inspects committed and uncommitted changes in an isolated session worktree compared against
  * the main workspace HEAD.
  */
-export function inspectWorktreeChanges(baseCwd: string, worktreePath: string): WorktreeInspection {
-  const repoRoot = runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
+export async function inspectWorktreeChanges(baseCwd: string, worktreePath: string): Promise<WorktreeInspection> {
+  const repoRoot = await runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
   const resolvedTarget = assertWorktreeInsideRepo(repoRoot, worktreePath);
-  if (!fs.existsSync(resolvedTarget)) {
+  if (!(await pathExists(resolvedTarget))) {
     throw new Error(t("theWorktreeForThisSessionNoLonger"));
   }
 
-  const branch = runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]) || "(detached)";
-  const statusRaw = runGit(resolvedTarget, ["status", "--short"]);
+  const branch = await runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]) || "(detached)";
+  const statusRaw = await runGit(resolvedTarget, ["status", "--short"]);
   const statusLines = statusRaw
     ? statusRaw.split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean)
     : [];
-  const baseHead = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+  const baseHead = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
 
   let diffStat = "";
   let diff = "";
   try {
-    diffStat = runGitWithBuffer(resolvedTarget, ["diff", "--stat", baseHead]).trim();
-    diff = runGitWithBuffer(resolvedTarget, ["diff", baseHead]);
+    diffStat = (await runGitWithBuffer(resolvedTarget, ["diff", "--stat", baseHead])).trim();
+    diff = await runGitWithBuffer(resolvedTarget, ["diff", baseHead]);
   } catch {
     diffStat = "";
     diff = "";
@@ -220,12 +237,12 @@ export function inspectWorktreeChanges(baseCwd: string, worktreePath: string): W
   for (const relPath of untracked.slice(0, 12)) {
     const absPath = path.join(resolvedTarget, relPath);
     try {
-      const stat = fs.statSync(absPath);
+      const stat = await fs.promises.stat(absPath);
       if (!stat.isFile() || stat.size > 64 * 1024) {
         untrackedChunks.push(t("untrackedFileDiff", relPath, stat.size));
         continue;
       }
-      const raw = fs.readFileSync(absPath);
+      const raw = await fs.promises.readFile(absPath);
       if (raw.includes(0)) {
         untrackedChunks.push(t("untrackedBinaryDiff", relPath, stat.size));
         continue;
@@ -261,30 +278,29 @@ export function inspectWorktreeChanges(baseCwd: string, worktreePath: string): W
  * Snapshots uncommitted worktree changes onto its branch and merges into the main repo HEAD.
  * Automatically aborts on conflict so the main working tree stays clean.
  */
-export function mergeSessionWorktree(baseCwd: string, worktreePath: string): WorktreeMergeResult {
-  const repoRoot = runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
+export async function mergeSessionWorktree(baseCwd: string, worktreePath: string): Promise<WorktreeMergeResult> {
+  const repoRoot = await runGit(path.resolve(baseCwd), ["rev-parse", "--show-toplevel"]);
   const resolvedTarget = assertWorktreeInsideRepo(repoRoot, worktreePath);
-  if (!fs.existsSync(resolvedTarget)) {
+  if (!(await pathExists(resolvedTarget))) {
     throw new Error(t("cannotMergeBecauseTheSessionsWorktreeNo"));
   }
 
-  const branch = runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const branch = await runGit(resolvedTarget, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (!branch || branch === "HEAD") {
     throw new Error(t("cannotMergeAutomaticallyFromADetachedHead"));
   }
 
-  const worktreeStatus = runGit(resolvedTarget, ["status", "--short"]);
+  const worktreeStatus = await runGit(resolvedTarget, ["status", "--short"]);
   if (worktreeStatus) {
-    runGit(resolvedTarget, ["add", "-A"]);
-    runGit(resolvedTarget, ["commit", "-m", "chore(rtm): snapshot worktree changes before merge"]);
+    await runGit(resolvedTarget, ["add", "-A"]);
+    await runGit(resolvedTarget, ["commit", "-m", "chore(rtm): snapshot worktree changes before merge"]);
   }
 
-  const baseHead = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
-  const worktreeHead = runGit(resolvedTarget, ["rev-parse", "--verify", "HEAD"]);
+  const baseHead = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+  const worktreeHead = await runGit(resolvedTarget, ["rev-parse", "--verify", "HEAD"]);
 
   try {
-    execFileSync("git", ["-C", repoRoot, "merge-base", "--is-ancestor", worktreeHead, baseHead], {
-      stdio: "ignore",
+    await execFileAsync("git", ["-C", repoRoot, "merge-base", "--is-ancestor", worktreeHead, baseHead], {
       windowsHide: true,
     });
     return {
@@ -299,8 +315,8 @@ export function mergeSessionWorktree(baseCwd: string, worktreePath: string): Wor
   }
 
   try {
-    const mergeOutput = runGitWithBuffer(repoRoot, ["merge", "--no-edit", branch]).trim();
-    const newHead = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+    const mergeOutput = (await runGitWithBuffer(repoRoot, ["merge", "--no-edit", branch])).trim();
+    const newHead = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
     return {
       merged: true,
       branch,
@@ -309,7 +325,7 @@ export function mergeSessionWorktree(baseCwd: string, worktreePath: string): Wor
     };
   } catch (err) {
     try {
-      runGit(repoRoot, ["merge", "--abort"]);
+      await runGit(repoRoot, ["merge", "--abort"]);
     } catch {
       // Ignore if merge state did not enter conflicted state (e.g., dirty worktree error)
     }
@@ -321,11 +337,11 @@ export function mergeSessionWorktree(baseCwd: string, worktreePath: string): Wor
 /**
  * Produces a concise git branch, status, and diff summary for a workspace.
  */
-export function summarizeWorkspaceChanges(cwd: string): string {
+export async function summarizeWorkspaceChanges(cwd: string): Promise<string> {
   try {
-    const branch = runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-    const status = runGit(cwd, ["status", "--short"]);
-    const diffStat = runGit(cwd, ["diff", "--stat"]);
+    const branch = await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const status = await runGit(cwd, ["status", "--short"]);
+    const diffStat = await runGit(cwd, ["diff", "--stat"]);
     const lines = [`Branch: ${branch || "(detached)"}`];
     lines.push(status ? `Status:\n${status}` : "Status: clean");
     if (diffStat) {

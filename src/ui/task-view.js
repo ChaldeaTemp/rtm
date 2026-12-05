@@ -2,6 +2,8 @@
 export function isPlaceholderGroup(group, state) {
   return group.groupId === "grp-default" && group.defaultTitleNumber === 1 &&
     !group.archived && !group.board && !state.workflows?.has(group.groupId) &&
+    // Messages of other tasks are loaded on demand, so the hub also says which tasks have any.
+    !state.groupsWithMessages?.has(group.groupId) &&
     ![...state.messagesByStream.values()].some((items) => items.some((m) => m.groupId === group.groupId)) &&
     ![...state.sessions.values()].some((s) => s.groupId === group.groupId);
 }

@@ -201,7 +201,7 @@ async function run(): Promise<void> {
       }
 
       // Connect WebSocket, read snapshot, close WS -> trigger auto-exit
-      const ws = new WebSocket(`ws://127.0.0.1:${daemonPort}/ws`);
+      const ws = new WebSocket(`ws://127.0.0.1:${daemonPort}/ws?k=${process.env.RTM_UI_KEY}`);
       const snapshot = await new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("等待 WS snapshot 超时")), 4000);
         ws.once("error", (err) => {

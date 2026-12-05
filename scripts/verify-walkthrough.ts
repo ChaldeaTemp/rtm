@@ -520,7 +520,7 @@ async function main(): Promise<void> {
     await registerMockAgent(url, "mock-wf", mockScriptPath, "workflow", mockStateDir);
 
     // Connect WebSocket client and capture broadcast events
-    const wsUrl = url.replace(/^http/, "ws") + "/ws";
+    const wsUrl = url.replace(/^http/, "ws") + `/ws?k=${process.env.RTM_UI_KEY}`;
     ws = new WebSocket(wsUrl);
     ws.on("message", (raw) => {
       try {

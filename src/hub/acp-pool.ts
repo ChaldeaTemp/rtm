@@ -34,7 +34,7 @@ import {
   estimateTokens,
   type SharedResourceManager,
 } from "./resources.js";
-import { ensureSessionWorkspace } from "./worktree.js";
+import { ensureSessionWorkspace, sharedWorkspace } from "./worktree.js";
 import {
   clipHeadTail,
   compactToolRawInput,
@@ -394,6 +394,7 @@ export class AcpPool extends EventEmitter {
   private pendingPermissions = new Map<string, PendingPermissionWaiter>();
   private permissionMode: PermissionMode = "approve-all";
   private hubUrl = "";
+  private peerTokenIssuer?: (identity: { sessionKey: string; agent: string; groupId?: string; depth: number }) => string;
   private resourceManager?: SharedResourceManager;
   private registry?: AgentRegistry;
   private extraDirsResolver?: (groupId: string) => string[];
@@ -417,6 +418,13 @@ export class AcpPool extends EventEmitter {
 
   setHubUrl(url: string): void {
     this.hubUrl = url;
+  }
+
+  /** Each session's workbench tools call the hub with a token of their own. */
+  setPeerTokenIssuer(
+    issuer: (identity: { sessionKey: string; agent: string; groupId?: string; depth: number }) => string,
+  ): void {
+    this.peerTokenIssuer = issuer;
   }
 
   setResourceManager(rm: SharedResourceManager): void {
@@ -826,11 +834,11 @@ export class AcpPool extends EventEmitter {
     sessionKey: string,
     options: EnsureSessionOptions,
   ): Promise<ManagedSession> {
-    const workspace = ensureSessionWorkspace(
-      options.baseCwd,
-      options.sessionName,
-      options.isolateWorktree,
-    );
+    // Only a worktree needs git; the common case stays synchronous so the session record
+    // exists as soon as the caller has asked for it.
+    const workspace = options.isolateWorktree
+      ? await ensureSessionWorkspace(options.baseCwd, options.sessionName, true)
+      : sharedWorkspace(options.baseCwd);
     // spawn() reports a missing working directory as "ENOENT <executable>", which reads as if
     // the agent were not installed. Say what is actually wrong.
     if (!fs.existsSync(workspace.effectiveCwd)) {
@@ -982,6 +990,12 @@ export class AcpPool extends EventEmitter {
             callerSession: sessionKey,
             depth: options.callDepth,
             groupId: record.groupId,
+            token: this.peerTokenIssuer?.({
+              sessionKey,
+              agent: options.agent,
+              groupId: record.groupId,
+              depth: options.callDepth,
+            }),
           });
           builder.withMcpServer({
             name: "agent-hub-peers",

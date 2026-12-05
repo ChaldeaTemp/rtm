@@ -107,7 +107,8 @@ export async function runRepl(hub: AgentHubServer): Promise<void> {
     rl.prompt();
   };
 
-  console.log(t("cliStarted", hub.getUrl(), hub.baseCwd));
+  // The keyed address: opening it by hand signs the browser in.
+  console.log(t("cliStarted", hub.getOpenUrl(), hub.baseCwd));
   console.log(t("cliIntro"));
   printPrompt();
 
@@ -241,10 +242,10 @@ export async function runRepl(hub: AgentHubServer): Promise<void> {
           }
         }
       } else if (cmd === "/ui" || cmd === "/pop") {
-        const res = openInteractiveWindow(hub.getUrl(), true);
+        const res = openInteractiveWindow(hub.getOpenUrl(), true);
         console.log(t("cliOpenedWorkbench", res.mode, hub.getUrl()));
       } else if (cmd === "/browser") {
-        const res = openInteractiveWindow(hub.getUrl(), false);
+        const res = openInteractiveWindow(hub.getOpenUrl(), false);
         console.log(t("cliOpenedWorkbench", res.mode, hub.getUrl()));
       } else if (cmd === "/sessions") {
         const sessions = hub.pool.listSessions();

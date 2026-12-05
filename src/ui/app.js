@@ -32,6 +32,10 @@ const STATE = {
   pendingQuestions: new Map(),
   artifacts: new Map(),
   messagesByStream: new Map(),
+  // Tasks whose messages are in messagesByStream in full; the others are fetched when opened.
+  loadedGroups: new Set(),
+  groupsWithMessages: new Set(),
+  storageWarnings: [],
   activeGroupId: "",
   activeStreamKey: "",
   sendingStreams: new Set(),
@@ -387,9 +391,12 @@ function setStageView(view) {
   window.HUB_APP?.onStateChange?.();
 }
 
+// The sidebar already lists a task's sub-sessions, and the inspector describes them. The tab
+// strip is the third place, so it only shows while a sub-session is open: there it says where
+// you are and keeps the siblings one click away.
 function shouldShowSessionTabs() {
   const group = getActiveGroup();
-  return Boolean(group && getGroupSubSessions(group.groupId).length > 0);
+  return Boolean(group && isSubStream(STATE.activeStreamKey) && getGroupSubSessions(group.groupId).length > 0);
 }
 
 function appendLog(line) {
@@ -581,6 +588,57 @@ function upsertMessageRecord(msg) {
     list.push(msg);
   }
   STATE.messagesByStream.set(msg.streamKey, list);
+}
+
+function messageWeight(msg) {
+  return (msg.text || "").length + (msg.thoughtText || "").length + (msg.toolCalls?.length || 0);
+}
+
+// A fetched copy is the hub's state when it answered; events that arrived meanwhile may be newer.
+function applyGroupMessages(groupId, fetched) {
+  const local = new Map();
+  for (const [key, list] of [...STATE.messagesByStream.entries()]) {
+    const rest = [];
+    for (const m of list) {
+      if (m.groupId === groupId) local.set(m.messageId, m);
+      else rest.push(m);
+    }
+    if (rest.length > 0) STATE.messagesByStream.set(key, rest);
+    else STATE.messagesByStream.delete(key);
+  }
+  for (const m of fetched) {
+    const mine = local.get(m.messageId);
+    local.delete(m.messageId);
+    const keepMine =
+      mine && m.status === "streaming" && (mine.status !== "streaming" || messageWeight(mine) >= messageWeight(m));
+    upsertMessageRecord(keepMine ? mine : m);
+  }
+  for (const m of local.values()) upsertMessageRecord(m);
+  if (fetched.length > 0) STATE.groupsWithMessages.add(groupId);
+}
+
+const groupMessageLoads = new Map();
+
+function ensureGroupMessages(groupId) {
+  if (!groupId || STATE.loadedGroups.has(groupId) || !STATE.taskGroups.has(groupId)) return;
+  if (groupMessageLoads.has(groupId)) return;
+  const load = apiFetch(`/api/messages?groupId=${encodeURIComponent(groupId)}`)
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!data || !Array.isArray(data.messages)) return;
+      applyGroupMessages(groupId, data.messages);
+      STATE.loadedGroups.add(groupId);
+      if (STATE.activeGroupId === groupId) renderAll();
+    })
+    .catch(() => {
+      // The next render asks again.
+    })
+    .finally(() => groupMessageLoads.delete(groupId));
+  groupMessageLoads.set(groupId, load);
+}
+
+function isGroupLoading(groupId) {
+  return Boolean(groupId) && !STATE.loadedGroups.has(groupId) && STATE.groupsWithMessages.has(groupId);
 }
 
 function findMessageById(streamKey, messageId) {
@@ -1702,7 +1760,7 @@ function renderStageHeaderAndTabs() {
 
   // Sub-session tab bar (only visible in chat view so switching to workflow/telemetry never pops it back)
   const subs = getGroupSubSessions(group.groupId);
-  if (subs.length === 0) {
+  if (!shouldShowSessionTabs()) {
     els.sessionTabs.hidden = true;
     els.sessionTabs.innerHTML = "";
   } else {
@@ -2746,6 +2804,7 @@ function restoreThoughtScrollPositions(thoughtStates) {
 
 function renderMessages() {
   const group = getActiveGroup();
+  ensureGroupMessages(group?.groupId);
   const list = STATE.messagesByStream.get(STATE.activeStreamKey) || [];
   const streamChanged = lastRenderedStreamKey !== STATE.activeStreamKey;
   const stick = streamChanged || isMessagesNearBottom();
@@ -2754,7 +2813,14 @@ function renderMessages() {
 
   if (list.length === 0) {
     els.messages.innerHTML = "";
-    if (!isSubStream(STATE.activeStreamKey)) {
+    if (isGroupLoading(group?.groupId)) {
+      // History exists but is still on its way: an empty-task welcome here would be wrong.
+      const loading = document.createElement("div");
+      loading.className = "messages-loading";
+      loading.setAttribute("role", "status");
+      loading.textContent = t("loadingMessages");
+      els.messages.appendChild(loading);
+    } else if (!isSubStream(STATE.activeStreamKey)) {
       els.messages.appendChild(renderEmptyStage(group));
     } else {
       const empty = document.createElement("div");
@@ -3113,7 +3179,28 @@ function renderInspector() {
       els.inspArtifacts.appendChild(link);
     }
   }
+  syncInspectorSections();
 }
+
+// A section with nothing in it stays folded, so the panel opens on what there is to read:
+// progress, and whatever sub-agents, files and artifacts the session has produced. Context is
+// folded by default because the header already shows the usage figure. Once the user opens or
+// closes a section themselves, that choice is kept for the rest of the page's life.
+function syncInspectorSections() {
+  for (const section of document.querySelectorAll(".inspector details.insp-sec")) {
+    if (section.dataset.userToggled) continue;
+    const body = section.querySelector(".insp-body");
+    if (!body) continue;
+    const hasContent = [...body.children].some((child) => !child.classList.contains("insp-empty"));
+    // Progress stays open even when empty: its hint tells the user what will appear there.
+    section.open = body.id === "inspContext" ? false : body.id === "inspProgress" ? true : hasContent;
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const summary = event.target instanceof Element ? event.target.closest(".inspector details.insp-sec > summary") : null;
+  if (summary) summary.parentElement.dataset.userToggled = "1";
+});
 
 const SESSION_STATUS_TEXT = { starting: "starting", idle: "idle", busy: "inProgress", error: "error", closed: "closed" };
 
@@ -3709,6 +3796,39 @@ async function loadAdapterHealth() {
 // 后端崩溃由守护进程自动重启，页面这边只管不停重试。
 const CONN = { lostAt: 0, bannerTimer: null };
 
+function renderStorageBanner() {
+  let banner = document.getElementById("storageBanner");
+  const warning = STATE.storageWarnings.find((w) => w.kind !== "restored-from-backup") || STATE.storageWarnings[0];
+  if (!warning) {
+    if (banner) banner.remove();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "storageBanner";
+    banner.className = "conn-banner storage-banner";
+    banner.setAttribute("role", "alert");
+    document.body.appendChild(banner);
+  }
+  const key = {
+    "load-corrupt": "storageLoadCorrupt",
+    "load-unsupported": "storageLoadUnsupported",
+    "restored-from-backup": "storageRestoredFromBackup",
+    "save-failed": "storageSaveFailed",
+  }[warning.kind];
+  banner.textContent = t(key, warning.movedTo || warning.detail || "");
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "storage-banner-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", t("dismiss"));
+  close.addEventListener("click", () => {
+    STATE.storageWarnings = [];
+    renderStorageBanner();
+  });
+  banner.appendChild(close);
+}
+
 function renderConnBanner() {
   let banner = document.getElementById("connBanner");
   if (!CONN.lostAt) {
@@ -3766,7 +3886,9 @@ function notifyLeadTurnFinished(message) {
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  // The hub sends the open task's messages with the first snapshot, so a reload shows it at once.
+  const openGroup = STATE.activeGroupId || initialGroupParam || "";
+  const ws = new WebSocket(`${proto}//${location.host}/ws${openGroup ? `?group=${encodeURIComponent(openGroup)}` : ""}`);
   ws.onopen = () => {
     els.wsDot.classList.add("ok");
     els.wsDot.title = t("websocketConnected");
@@ -3798,8 +3920,15 @@ function connectWs() {
       applyMemoryStatus(msg.memory);
       return;
     }
+    if (msg.type === "storage_warning") {
+      STATE.storageWarnings = [...STATE.storageWarnings.filter((w) => w.kind !== msg.warning.kind), msg.warning];
+      renderStorageBanner();
+      return;
+    }
     if (msg.type === "snapshot") {
       applyMemoryStatus(msg.memory);
+      STATE.storageWarnings = Array.isArray(msg.storageWarnings) ? msg.storageWarnings : [];
+      renderStorageBanner();
       applyDefaultLead(msg);
       applyHubSettings(msg.settings);
       STATE.workflows = new Map((msg.workflows || []).map((w) => [w.groupId, w]));
@@ -3839,6 +3968,8 @@ function connectWs() {
       (msg.artifacts || []).forEach((a) => STATE.artifacts.set(a.artifactId, a));
 
       STATE.messagesByStream.clear();
+      STATE.loadedGroups = new Set(msg.messagesGroupId ? [msg.messagesGroupId] : []);
+      STATE.groupsWithMessages = new Set(msg.messageGroupIds || []);
       (msg.messages || []).forEach((m) => upsertMessageRecord(m));
 
       if (Array.isArray(msg.agents) && msg.agents.length > 0) {
@@ -4006,6 +4137,7 @@ function connectWs() {
     } else if (msg.type === "message_upserted") {
       notifyLeadTurnFinished(msg.message);
       upsertMessageRecord(msg.message);
+      STATE.groupsWithMessages.add(msg.message.groupId);
       pendingStreamDomMap.delete(msg.message.messageId);
       if (msg.message.streamKey === STATE.activeStreamKey) {
         const exists = els.messages.querySelector(`[data-message-id="${CSS.escape(msg.message.messageId)}"]`);
