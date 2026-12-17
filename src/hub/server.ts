@@ -78,6 +78,7 @@ import {
 import { installDataDir } from "./data-dir.js";
 import { RUNTIME_FILE, readRuntimeFile, type RuntimeFileInfo } from "./runtime-file.js";
 import { buildLeadTaskState, buildSubSessionRecap, editedFilesOfMessage } from "./session-resume.js";
+import { readWorkspacePreview } from "./workspace-preview.js";
 import { buildArtifactHtmlDocument } from "./artifact-html.js";
 import {
   MAX_SINGLE_IMAGE_BYTES,
@@ -464,7 +465,10 @@ export class AgentHubServer {
     clearResults: (groupId) => this.taskContext.clearResults(groupId),
     cancel: (sessionKey) => void this.pool.cancelSession(sessionKey),
     isKnownAgent: (agent) => this.registry.isEnabledAgent(agent),
-    validateModel: (id, agent, model) => resolveTaskModel(this.groups.get(id)?.modelAllowlist, agent, model),
+    validateModel: (id, agent, model) => {
+      this.checkDelegate(id, agent);
+      resolveTaskModel(this.groups.get(id)?.modelAllowlist, agent, model);
+    },
     onChange: (workflow) =>
       this.broadcast({ type: "workflow_updated", workflow, timestamp: Date.now() }),
   });
@@ -1230,7 +1234,24 @@ export class AgentHubServer {
     group.leadEffort = group.agentEfforts?.[group.leadAgent] ?? def?.defaultEffort;
   }
 
+  private validateDelegates(agents?: string[], models?: ModelAllowlist) {
+    return agents && [...new Set(agents.map(id => {
+      const agent = this.requireKnownAgent(id);
+      if (!this.registry.isEnabledAgent(agent)) throw new Error("Agent unavailable: " + agent);
+      resolveTaskModel(models, agent);
+      return agent;
+    }))];
+  }
+
+  private checkDelegate(groupId: string, agent: string) {
+    const group = this.groups.get(groupId);
+    if (group?.subAgents && !group.subAgents.includes(agent)) {
+      throw new Error(`本任务尚未允许派发给 ${agent}。请在任务的「子代理」中选择允许的 Agent。`);
+    }
+  }
+
   createGroup(input?: {
+    subAgents?: string[];
     title?: string;
     leadAgent?: AgentId;
     leadModel?: string;
@@ -1245,6 +1266,7 @@ export class AgentHubServer {
     const rawTitle = input?.title?.trim();
     const leadAgent = input?.leadAgent ? this.requireKnownAgent(input.leadAgent) : this.getDefaultLead();
     const modelAllowlist = this.validateTaskModels(leadAgent, input?.leadModel, input?.modelAllowlist);
+    const subAgents = this.validateDelegates(input?.subAgents, modelAllowlist);
     this.groupCounter += 1;
     const agentModels: Record<string, string> = {};
     const agentEfforts: Record<string, string> = {};
@@ -1260,6 +1282,7 @@ export class AgentHubServer {
       defaultTitleNumber: rawTitle ? null : defaultTitleNumber,
       leadAgent,
       modelAllowlist,
+      subAgents,
       agentModels,
       agentEfforts,
       cwd,
@@ -1286,6 +1309,7 @@ export class AgentHubServer {
       leadAgent?: AgentId;
       leadModel?: string;
       modelAllowlist?: ModelAllowlist;
+      subAgents?: string[];
       leadEffort?: string;
       cwd?: string;
       extraDirs?: string[];
@@ -1306,6 +1330,7 @@ export class AgentHubServer {
       }
       const targetLead = item.leadAgent?.trim() ? this.requireKnownAgent(item.leadAgent) : this.getDefaultLead();
       this.validateTaskModels(targetLead, item.leadModel, item.modelAllowlist);
+      this.validateDelegates(item.subAgents, item.modelAllowlist);
       if (!this.registry.isEnabledAgent(targetLead)) {
         throw new Error(`Lead agent ${targetLead} is not enabled`);
       }
@@ -1322,6 +1347,7 @@ export class AgentHubServer {
         leadAgent: item.leadAgent?.trim() || undefined,
         leadModel: item.leadModel,
         modelAllowlist: item.modelAllowlist,
+        subAgents: item.subAgents,
         leadEffort: item.leadEffort,
         cwd: item.cwd,
         extraDirs: item.extraDirs,
@@ -1665,6 +1691,7 @@ export class AgentHubServer {
   }
 
   updateGroup(input: {
+    subAgents?: string[];
     groupId: string;
     title?: string;
     leadAgent?: AgentId;
@@ -1678,6 +1705,11 @@ export class AgentHubServer {
     }
     if (input.leadAgent) resolveTaskModel(group.modelAllowlist, input.leadAgent.trim().toLowerCase());
     let changed = false;
+    if (input.subAgents !== undefined) {
+      if (group.archived) throw new Error(t("thisTaskIsArchivedRestoreItBefore"));
+      group.subAgents=this.validateDelegates(input.subAgents,group.modelAllowlist);
+      changed=true;
+    }
     const cleanTitle = input.title?.trim();
     if (cleanTitle && (cleanTitle !== group.title || typeof group.defaultTitleNumber === "number")) {
       group.title = cleanTitle;
@@ -4050,6 +4082,7 @@ export class AgentHubServer {
       throw new Error(t("thisTaskIsArchivedRestoreItBefore"));
     }
 
+    if (session.role === "sub") this.checkDelegate(session.groupId,session.agent);
     const policy = this.groups.get(session.groupId)?.modelAllowlist;
     checkModelCommand(policy, input.prompt ?? "");
     const selectedModel = resolveTaskModel(policy, session.agent, input.model, policy ? session.currentModelId : undefined);
@@ -4203,6 +4236,7 @@ export class AgentHubServer {
     const explicitOrCallerGroupId = body.groupId || callerSessionRecord?.groupId;
     const groupId = explicitOrCallerGroupId || this.defaultGroupId;
     if (!this.groups.has(groupId)) throw new Error(t("taskSessionMismatch"));
+    this.checkDelegate(groupId, body.targetAgent);
     const rawLabel = (body.session ?? `peer-${body.targetAgent}`).replace(/^.*__sub__/, "");
 
     const targetSessionName = explicitOrCallerGroupId
@@ -4685,11 +4719,11 @@ export class AgentHubServer {
         // peer_list_agents must describe this task's choices, even if the caller supplies another group ID.
         const scoped = caller.role === "agent" && groupId ? this.groups.get(groupId) : undefined;
         const list = scoped?.modelAllowlist;
-        if (scoped && list) {
+        if (scoped && (list || scoped.subAgents)) {
           const adapters = this.registry.getHealthList(false)
-            .filter(({ agent }) => Object.hasOwn(list, agent))
+            .filter(({ agent }) => (!list || Object.hasOwn(list, agent)) && (!scoped.subAgents || scoped.subAgents.includes(agent)))
             .map(({ agent, label, available, reason }) => ({
-              agent, label, available, reason, models: list[agent],
+              agent, label, available, reason, models: list?.[agent] ?? this.registry.getDefinition(agent)?.models,
               defaultModel: resolveTaskModel(list, agent, scoped.agentModels?.[agent], this.registry.getDefinition(agent)?.defaultModel),
             }));
           sendJson(res, 200, {
@@ -4716,6 +4750,29 @@ export class AgentHubServer {
           sessions: this.pool.listSessions(),
           agents: this.registry.listEnabledIds(),
         });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/messages/search") {
+        // Search the hub's history without sending every group's tools and attachments to the UI.
+        const q = (reqUrl.searchParams.get("q") || "").trim().toLowerCase().slice(0, 160);
+        const stream = reqUrl.searchParams.get("stream");
+        const archived = reqUrl.searchParams.get("archived") === "1";
+        const hits = [];
+        const locale = getLocale();
+        if (q) for (const msg of this.messages.values()) {
+          const group = this.groups.get(msg.groupId);
+          if (!group || (stream ? msg.streamKey !== stream : Boolean(group.archived) !== archived)) continue;
+          const text = messageText(locale, msg);
+          const index = text.toLowerCase().indexOf(q);
+          if (index < 0) continue;
+          const { messageId, groupId, streamKey, timestamp } = msg;
+          hits.push({ messageId, groupId, streamKey, timestamp, sender: messageSender(locale, msg),
+            excerpt: text.slice(Math.max(0, index - 30), index + q.length + 54) });
+        }
+        hits.sort((a, b) => b.timestamp - a.timestamp);
+        const offset = Math.max(0, Number(reqUrl.searchParams.get("offset")) || 0);
+        sendJson(res, 200, { hits: hits.slice(offset, offset + 50), total: hits.length });
         return;
       }
 
@@ -5073,6 +5130,35 @@ export class AgentHubServer {
         const budgets = this.resources.getAgentBudgets(cwd);
         this.broadcast({ type: "resources_updated", budgets, timestamp: Date.now() });
         sendJson(res, 200, { ok: true, cwd, updatedFiles });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/workspace/preview") {
+        const group = this.groups.get(reqUrl.searchParams.get("groupId") || "");
+        if (!group || caller?.role !== "ui") throw new Error("无效的任务");
+        const key = reqUrl.searchParams.get("sessionKey");
+        const session = this.listVisibleSessions().find(s => s.sessionKey === key && s.groupId === group.groupId);
+        const roots = [session?.effectiveCwd || group.cwd, group.cwd, ...(group.extraDirs || [])];
+        res.setHeader("Cache-Control", "no-store");
+        const requested = reqUrl.searchParams.get("path") || "";
+        const attachment = [...this.messages.values()].some(m => m.groupId === group.groupId &&
+          m.files?.some(f => f.localPath === requested));
+        const file = await readWorkspacePreview(attachment ? [path.join(UPLOADS_DIR, "files")] : roots, requested, attachment);
+        sendJson(res, 200, {ok: true, ...file});
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/usage/history") {
+        // Persisted replies cover sessions older than the 200-entry telemetry ring.
+        const turns = [];
+        for (const msg of this.messages.values()) {
+          if (!msg.usage || msg.role !== "assistant") continue;
+          turns.push({groupId: msg.groupId, sessionKey: msg.sessionKey, agent: msg.agent,
+            role: msg.streamKey.startsWith("sub:") ? "sub" : "lead",
+            usage: {...msg.usage, costUsd: undefined}, timestamp: msg.completedAt || msg.timestamp,
+            injectedRulesTokens: msg.injectedTokens});
+        }
+        sendJson(res, 200, {turns});
         return;
       }
 

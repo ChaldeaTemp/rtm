@@ -1,3 +1,5 @@
+import { allowedPeers, editDelegates } from "./delegates.js";
+import { usageScope } from "./usage-scope.js";
 import { modelsForTask } from "./task-models.js";
 import { apiFetch, displayTaskTitle, getLocale, th, t } from "./i18n.js";
 
@@ -461,13 +463,15 @@ function renderTelemetryPanel() {
   const fmtTok = app.formatTokens;
   const enabledAgentIds = (app.getEnabledAgents?.() || []).map((a) => a.agent);
   const baseAgentList = enabledAgentIds.length > 0 ? enabledAgentIds : ["claude", "codex", "agy", "opencode", "kimi"];
-  const telemetry = app.STATE.telemetry || {
+  const rawTelemetry = app.STATE.telemetry || {
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0, costUsd: 0 },
     byAgent: {},
     recentTurns: [],
   };
 
-  const allTelemetryAgents = [...new Set([...baseAgentList, ...Object.keys(telemetry.byAgent || {})])];
+  const view=usageScope(app,rawTelemetry,renderTelemetryPanel);
+  const {telemetry}=view;
+  const allTelemetryAgents = view.filtered ? Object.keys(telemetry.byAgent) : [...new Set([...baseAgentList, ...Object.keys(telemetry.byAgent || {})])];
   const totals = telemetry.totals;
   const cacheBase = totals.inputTokens + totals.cachedReadTokens;
   const cacheRate = cacheBase > 0 ? Math.round((totals.cachedReadTokens / cacheBase) * 100) : 0;
@@ -496,7 +500,7 @@ function renderTelemetryPanel() {
     .join("");
 
   // 上下文分析：按任务分组，主导在上、子会话缩进在下；每个会话一条「窗口里装了什么」的分段条
-  const sessions = [...app.STATE.sessions.values()];
+  const sessions = [...app.STATE.sessions.values()].filter(view.matches);
   const byGroup = new Map();
   for (const sess of sessions) {
     const list = byGroup.get(sess.groupId) || [];
@@ -644,9 +648,10 @@ function renderTelemetryPanel() {
       <div class="panel-sec-sub"></div>
     </div>
 
+    ${view.controls}
     <div class="panel-grid-4">
       <div class="stat-card">
-        <div class="stat-card-label"><span>${th("allAgents")}</span><span>${th("totalTurnCount", totals.turns, totals.estimatedTurns ? t("estimated", totals.estimatedTurns) : "")}</span></div>
+        <div class="stat-card-label"><span>${view.label}</span><span>${th("totalTurnCount", totals.turns, totals.estimatedTurns ? t("estimated", totals.estimatedTurns) : "")}</span></div>
         <div class="stat-card-value">${fmtTok(totals.totalTokens)}</div>
         <div class="stat-card-meta">
           <span>${th("input", fmtTok(totals.inputTokens))}</span>
@@ -689,6 +694,7 @@ function renderTelemetryPanel() {
       </table>
     </div>
   `;
+  view.bind(container);
 }
 
 // ---------------------------------------------------------------------------
@@ -1916,7 +1922,7 @@ function renderWorkflowPanel() {
   const unfinishedCount = serverSteps.filter((s) => s.status !== "completed").length;
   const canResume = server.status === "failed" && unfinishedCount > 0 && unfinishedCount < serverSteps.length;
   const draft = wfDraft(groupId);
-  const agents = app.getEnabledAgents().filter(a => !group.modelAllowlist || group.modelAllowlist[a.agent]?.length);
+  const agents = allowedPeers(group);
 
   // 浮窗里打字不触发重绘；只有结构或状态变了才重建
   const signature = [
@@ -1938,6 +1944,13 @@ function renderWorkflowPanel() {
   // 流程图：按当前缩放比例和步骤依赖重算节点与连线
   WF_STATE.lastSignature = signature;
 
+  if (!agents.length && !group.archived && !serverSteps.length && !draft.steps.length) {
+    const en = getLocale() === "en";
+    container.innerHTML = `<p>${en ? "Choose allowed delegates to set up a workflow." : "选择允许使用的子代理后，即可编排工作流。"}</p>
+      <button type="button" class="alma-btn alma-btn-outline">${en ? "Choose delegates" : "选择子代理"}</button>`;
+    container.querySelector("button").onclick = () => editDelegates(group);
+    return;
+  }
   const steps = running ? server.steps : draft.steps;
   const serverById = new Map(server.steps.map((s) => [s.id, s]));
   const showResults = !running && !draft.dirty && (server.status === "completed" || server.status === "failed");

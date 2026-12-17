@@ -77,6 +77,7 @@ export const ModelAllowlistSchema = z.record(
 export const CreateGroupBodySchema = z.object({
   title: z.string().optional(),
   leadAgent: AgentIdSchema.optional(),
+  subAgents: z.array(AgentIdSchema).optional(),
   leadModel: z.string().optional(),
   modelAllowlist: ModelAllowlistSchema.optional(),
   leadEffort: z.string().optional(),
@@ -88,6 +89,7 @@ export const UpdateGroupBodySchema = z.object({
   groupId: z.string().min(1),
   title: z.string().optional(),
   leadAgent: AgentIdSchema.optional(),
+  subAgents: z.array(AgentIdSchema).optional(),
   archived: z.boolean().optional(),
   cwd: z.string().optional(),
   extraDirs: z.array(z.string()).max(8).optional(),
@@ -112,6 +114,7 @@ export const PublishBoardBodySchema = z.object({
         title: z.string().optional(),
         leadAgent: AgentIdSchema.optional(),
         leadModel: z.string().optional(),
+        subAgents: z.array(AgentIdSchema).optional(),
         modelAllowlist: ModelAllowlistSchema.optional(),
         leadEffort: z.string().optional(),
         cwd: z.string().optional(),

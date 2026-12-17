@@ -1,0 +1,203 @@
+import {displayTaskTitle,t} from "./i18n.js";
+import {project,tr,esc,statusLabel} from "./terminal-flow.js";
+import {icon} from "./terminal-icons.js";
+import {delegateLabel,editDelegates} from "./delegates.js";
+
+let requests,requestAnchor;
+let app,s,els,ops,head,tabs,menu,watch,panel,pinned=[],lastGroup,subjects=[];
+const active=()=>document.body.dataset.skin==="classic";
+const control=(id,label,title)=>`<button type="button" data-desk="${id}" title="${esc(title)}" aria-label="${esc(title)}">${label}</button>`;
+function replace(el,markup){
+  if(el._content===markup)return;
+  el.innerHTML=markup;
+  el._content=markup;
+}
+function close(){
+  if(!menu)return;
+  menu.hidden=true;
+  els.workbench.classList.remove("cd-tasks","cd-files");
+}
+function sidebar(){
+  if(active()){
+    if(document.body.dataset.screen!=="workbench")app.setScreenMode("workbench");
+    close();els.workbench.classList.add("cd-tasks")
+  }
+}
+function skinChanged(){
+  if(!head)return;
+  close();refresh();
+}
+function mount(actions){
+  app=window.HUB_APP;s=app.STATE;els=app.els;ops=actions;
+  function node(name){
+    const el=document.createElement("div");el.className="classic-only "+name;return el;
+  }
+  head=node("cd-head");tabs=node("cd-tabs");menu=node("cd-popup");watch=node("cd-watch");
+  head.innerHTML=`<button data-desk="back"><img src="/ui/icon-32.png" alt="">RTM</button>
+    <button data-desk="tasks"></button><button data-desk="title"></button>
+    <div class="cd-approval"></div>
+    ${control("files",icon("book"),tr("文件与产物","Files and artifacts"))}
+    ${control("search",icon("search"),t("search"))}
+    ${control("watch",'<svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M2 4h16v12H2zM11 4v12"/></svg>',tr("并排查看","Split view"))}
+    ${control("more",icon("dots"),tr("更多","More"))}`;
+  requests=document.getElementById("pendingRequestSelect");
+  requestAnchor=document.createComment("requests");
+  requests.before(requestAnchor);
+  const select=els.permSelect.cloneNode(true);select.id="cdPerm";
+  select.onchange=()=>{els.permSelect.value=select.value;els.permSelect.dispatchEvent(new Event("change"))};
+  head.querySelector(".cd-approval").append(select);
+  els.workbench.prepend(head);
+  els.sessionTabs.before(tabs);
+  els.workbench.append(watch,menu);
+  menu.hidden=watch.hidden=true;
+  els.workbench.addEventListener("click",e=>{
+    if(!active())return;
+    const b=e.target.closest("[data-desk]");
+    if(!b)return;
+    const g=ops.getActiveGroup(),id=b.dataset.desk;
+    const toggle=!menu.hidden&&menu.dataset.menu===id;
+    close();
+    if(id==="back")app.setScreenMode("board");
+    else if(id==="tasks")sidebar();
+    else if(id==="title")g?els.stageTaskTitle.click():ops.openNewTaskPopover();
+    else if(id==="files")els.workbench.classList.add("cd-files");
+    else if(id==="search")ops.openQuickSwitcher();
+    else if(id==="watch"){
+      if(pinned.length)pinned=[];
+      else if(subjects.length)pinned=subjects.slice(0,2).map(r=>r.key);
+      else {showMenu("all");return}
+      refresh();
+    }else if(id==="all"||id==="more"){if(!toggle)showMenu(id)}
+    else if(id==="new")ops.openNewTaskPopover();
+    else if(id==="pin"){
+      const key=b.dataset.key;
+      pinned=pinned.includes(key)?pinned.filter(k=>k!==key):[...pinned.slice(-1),key];
+      refresh();
+    }
+    else if(id==="select"){if(b.closest(".cd-watch")) pinned=[];app.selectGroup(b.dataset.group,b.dataset.key)}
+    else if(id==="delegates")editDelegates(g);
+    else if(id==="usage")app.setStageView("telemetry");
+    else if(id==="flow")app.setStageView("workflow");
+    else if(id==="cwd")document.getElementById("pickCwdBtn").click();
+    else if(id==="export")ops.exportGroupMarkdown();
+    else if(id==="archive")ops.toggleArchiveTaskGroup(g);
+    else if(id==="settings")app.openSettings("general");
+    else if(id==="theme")els.themeToggleBtn.click();
+    else if(id==="copy")document.getElementById("taskReferenceBtn").click();
+  });
+  document.addEventListener("pointerdown",e=>{
+    if(!active()||e.target.closest(".cd-popup,.sidebar,.inspector,dialog,.alma-modal-backdrop,.settings-backdrop,[data-desk]"))return;
+    if(e.target.closest("#workbench"))close();
+  });
+  document.addEventListener("keydown",e=>{
+    if(!active()||els.workbench.hidden||document.querySelector("dialog[open]"))return;
+    if(e.key==="Escape"){
+      if(!menu.hidden||els.workbench.matches(".cd-files,.cd-tasks")){e.preventDefault();close()}
+      else if(pinned.length){e.preventDefault();pinned=[];refresh()}
+    }
+    if(e.altKey&&/^[1-9]$/.test(e.key)&&subjects[+e.key-1]){
+      e.preventDefault();app.selectGroup(s.activeGroupId,subjects[+e.key-1].key)
+    }
+  },true);
+}
+function choose(g,key,html,title){
+  return `<button data-desk="select" data-group="${esc(g)}" data-key="${esc(key)}" title="${esc(title)}" aria-pressed="${key===s.activeStreamKey}">${html}</button>`;
+}
+function mark(r){
+  const type=r.state;
+  return `<i class="cd-status ${esc(type)}" title="${esc(statusLabel(type))}">${({waiting:"Ⅱ",completed:"✓",failed:"!",running:"●"})[type]||"○"}</i>`
+}
+function pin(r){
+  const yes=pinned.includes(r.key);
+  const label=yes?tr("取消关注","Unpin"):tr("关注此会话","Pin session");
+  return `<button data-desk="pin" data-key="${esc(r.key)}" aria-pressed="${yes}" title="${label}">${icon(yes?"pin-off":"pin")}</button>`;
+}
+function showMenu(id){
+  menu.hidden=false;menu.dataset.menu=id;
+  const g=ops.getActiveGroup();
+  if(id==="more"){
+    const acts=[["new",t("newTask")],["tasks",t("tasks")]];
+    if(g){
+      if(!g.archived)acts.push(["delegates",delegateLabel(g.subAgents)]);
+      acts.push(["flow",t("workflow")],["usage",t("usage")],["files",tr("文件与产物","Files and artifacts")],["cwd",t("directories")],["copy",tr("复制任务编号","Copy task ID")],["export",t("export")],["archive",g.archived?t("restoreTask"):t("archiveTask")]);
+    }
+    acts.push(["theme",els.themeToggleBtn.textContent],["settings",t("settings")]);
+    menu.innerHTML=acts.map(([key,name])=>control(key,esc(name),name)).join("");
+    return;
+  }
+  if(!g){sidebar();return}
+  menu.innerHTML=`<input type="search" placeholder="${tr("搜索会话或 Agent","Search sessions or agents")}">
+    <div class="cd-tree"></div>`;
+  const input=menu.firstChild;
+  const list=menu.querySelector(".cd-tree");
+  const draw=()=>{
+    const q=input.value.trim().toLowerCase();
+    const rows=[g,...[...s.taskGroups.values()].filter(a=>!a.archived&&a.groupId!==g.groupId)];
+    list.innerHTML=rows.map(group=>{
+      const id=group.groupId,sub=id===g.groupId?subjects:branches(group);
+      const title=displayTaskTitle(group);
+      const match=(title+" "+group.leadAgent).toLowerCase().includes(q);
+      const filtered=sub.filter(r=>match||(r.name+" "+r.agent).toLowerCase().includes(q));
+      if(!match&&!filtered.length)return "";
+      return choose(id,"lead:"+id,`<b>#${esc(id.slice(-6))}</b> <span>${esc(title)}</span> ${esc(app.agentName(group.leadAgent))} · ${sub.length}`,title)+
+        (id===g.groupId||q?filtered.map(r=>`<div>${choose(id,r.key,mark(r)+"<span>"+esc(r.name)+"</span> "+esc(r.agent)+" · "+esc(statusLabel(r.state)),r.name)}${id===g.groupId?pin(r):""}</div>`).join(""):"");
+    }).join("");
+  };
+  input.oninput=draw;draw();
+  if(!g.archived)menu.insertAdjacentHTML("beforeend",control("delegates",esc(delegateLabel(g.subAgents)),t("subagents")));
+  input.focus()
+}
+function branches(g){
+  const tasks=new Map();
+  for(const r of s.tasks.values())if(r.groupId===g.groupId)tasks.set(r.targetSessionKey,r);
+  const list=[];
+  for(const a of s.sessions.values()){
+    if(a.groupId!==g.groupId||a.role!=="sub")continue;
+    const key="sub:"+a.sessionKey,task=tasks.get(a.sessionKey);
+    const last=s.messagesByStream.get(key)?.at(-1);
+    const pending=[...s.pendingQuestions.values(),...s.pendingPermissions.values()].find(p=>p.sessionKey===a.sessionKey);
+    const state=pending?"waiting":a.status==="busy"||s.sendingStreams.has(key)?"running":
+      a.status==="error"?"failed":last?.role==="assistant"&&last.status==="done"?"completed":task?.status||"idle";
+    const name=a.label||a.name;
+    list.push({key,name,agent:app.agentName(a.agent),state,body:pending?.title||pending?.toolTitle||last?.text||a.lastTool||task?.outputText||task?.prompt||a.lastError||""});
+  }
+  return list;
+}
+function refresh(){
+  if(!head)return;
+  const g=ops.getActiveGroup();
+  const on=active()&&!els.workbench.hidden;
+  if(!on){
+    if(requests.parentNode===head)requestAnchor.after(requests);
+    close();return
+  }
+  if(requests.parentNode!==head)head.querySelector(".cd-approval").before(requests);
+  const group=g?.groupId;
+  if(group!==lastGroup){pinned=[];lastGroup=group;close()}
+  const chat=s.stageView==="chat";
+  subjects=g?branches(g):[];
+  head.querySelector("[data-desk=tasks]").textContent=project(g?.cwd||s.baseCwd)+"  ▾";
+  head.querySelector("[data-desk=title]").textContent=g?"#"+group.slice(-6)+"   "+displayTaskTitle(g):"+ "+t("newTask");
+  const select=head.querySelector("select");
+  select.value=els.permSelect.value;
+  for(let i=0;i<select.options.length;i++)select.options[i].textContent=els.permSelect.options[i].textContent;
+  head.querySelector("[data-desk=watch]").ariaPressed=String(!!pinned.length);
+  head.querySelector("[data-desk=files]").hidden=!g;
+  tabs.hidden=!g||!chat;
+  watch.hidden=!pinned.length||!g||!chat;
+  if(tabs.hidden)return;
+  const lead=choose(group,"lead:"+group,icon("message")+t("leadSession")+" <b>"+esc(app.agentName(g.leadAgent))+"</b>",t("leadSession"));
+  const ribbon='<svg width="44" height="20" aria-hidden="true" viewBox="0 0 44 20" fill="none" stroke-width="1.25"><path d="M0 10Q10 -5 22 10T44 10" stroke="var(--loom-accent)"/><path d="M0 10Q10 25 22 10T44 10" stroke="var(--loom-amber)"/><path d="M0 10C14 17 16 0 24 10S35 6 44 10" stroke="#5381aa"/></svg>';
+  const links=subjects.map(r=>choose(group,r.key,mark(r)+"<span>"+esc(r.name)+"</span>",r.name+" · "+r.agent)).join("");
+  const all=tr("全部 ","All ")+subjects.length;
+  replace(tabs,lead+(subjects.length?ribbon:"")+'<div>'+links+'</div>'+control("all",icon("sitemap")+all+" ▾",all));
+  const current=tabs.querySelector('div [aria-pressed=true]');
+  if(current&&tabs.dataset.current!==s.activeStreamKey)current.scrollIntoView({block:"nearest",inline:"nearest"});
+  tabs.dataset.current=s.activeStreamKey;
+  if(watch.hidden)return;
+  const chosen=pinned.map(k=>subjects.find(r=>r.key===k)).filter(Boolean);
+  replace(watch,`<header>${tr("子会话 · 只读预览","Subsessions · Preview")}${control("watch",icon("x"),t("close"))}</header>`+
+    chosen.map(r=>`<section><header>${mark(r)}<strong>${esc(r.name)}</strong>${esc(r.agent)}${pin(r)}</header>
+     <pre>${esc(r.body.slice(-3500))}</pre>${choose(group,r.key,esc(statusLabel(r.state))+"　"+t("view")+" ↗",r.name)}</section>`).join(""));
+}
+export const classicDesk={mount,refresh,skinChanged,close,sidebar};

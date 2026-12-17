@@ -2,6 +2,7 @@ import { checkModelCommand, resolveTaskModel, type ModelAllowlist } from "./task
 import { openAcpSession, recoverableId, TurnUpdates } from "./acp-session.js";
 import { t } from "./i18n.js";
 import fs from "node:fs";
+import { guardMimo } from "./mimo-job.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -913,9 +914,11 @@ export class AcpPool extends EventEmitter {
     };
     this.emitEvent({ type: "session_updated", session: { ...record }, timestamp: now });
 
-    const child = spawn(resolvedCmd.command, resolvedCmd.args, {
+    const guarded = process.platform === "win32" && options.agent === "mimo";
+    const launch = guarded ? guardMimo(resolvedCmd) : resolvedCmd;
+    const child = spawn(launch.command, launch.args, {
       cwd: workspace.effectiveCwd,
-      env: { ...process.env, ...resolvedCmd.env },
+      env: { ...process.env, ...launch.env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -936,7 +939,7 @@ export class AcpPool extends EventEmitter {
     child.stderr?.on("data", (chunk: string) => {
       for (const line of chunk.split(/\r?\n/)) {
         if (line.trim()) {
-          stderrTail.push(line);
+          stderrTail.push(line.slice(-4096));
           if (stderrTail.length > 30) {
             stderrTail.shift();
           }
@@ -979,7 +982,7 @@ export class AcpPool extends EventEmitter {
         current.record.updatedAt = Date.now();
         if (code !== 0) {
           const tail = stderrTail.slice(-5).join(" | ");
-          current.record.lastError = `Exited with code=${code} signal=${signal}${tail ? ` (${tail})` : ""}`;
+          current.record.lastError = guarded && code === 86 ? "MiMo 进程树达到内存保护上限，已终止本次调用。请缩小工作目录或更换 Agent。" : `Exited with code=${code} signal=${signal}${tail ? ` (${tail})` : ""}`;
         }
         this.emitEvent({
           type: "session_updated",
@@ -1562,6 +1565,9 @@ export class AcpPool extends EventEmitter {
         // After an empty turn the process is still healthy and the conversation intact, so the
         // session stays usable: the user can pick another model and send again.
         managed.record.status = err instanceof EmptyTurnError ? "idle" : "error";
+        if (managed.record.agent === "mimo" && managed.stderrTail.some(line => line.includes("RTM_MIMO_MEMORY_LIMIT"))) {
+          err = new Error("MiMo 进程树达到内存保护上限，已终止本次调用。请缩小工作目录或更换 Agent。");
+        }
         managed.record.lastError = err instanceof Error ? err.message : String(err);
         managed.record.updatedAt = Date.now();
         this.emitEvent({
@@ -1619,7 +1625,7 @@ export class AcpPool extends EventEmitter {
     } catch {
       // ignore
     }
-    killProcessTree(managed.child.pid);
+    if (managed.child.exitCode === null && managed.child.signalCode === null) killProcessTree(managed.child.pid);
     this.emitEvent({
       type: "session_updated",
       session: { ...managed.record },

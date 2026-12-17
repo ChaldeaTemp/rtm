@@ -1,3 +1,7 @@
+import { classicDesk } from "./classic-desk.js";
+import { chooseDelegates, delegateLabel, editDelegates } from "./delegates.js";
+import { taskFiles, previewFile } from "./workspace-reader.js";
+import { terminal } from "./terminal.js";
 import { chooseTaskModels, modelLimitLabel, modelOptionsForLead, modelsForTask } from "./task-models.js";
 import {
   apiFetch, displayMessageSender, displayMessageText, displayTaskTitle, getLanguagePreference, getLocale,
@@ -306,6 +310,11 @@ function renderLeadBadge(group) {
   applyAgentColorVar(badge, lead);
   badge.textContent = agentName(lead);
   els.leadSwitcher.appendChild(badge);
+  if(!group.archived){
+    const btn=document.createElement("button");
+    btn.className="alma-btn alma-btn-sm";btn.textContent=delegateLabel(group.subAgents);
+    btn.onclick=()=>editDelegates(group);els.leadSwitcher.append(btn);
+  }
   if (group.modelAllowlist) {
     const limit = document.createElement("span");
     limit.className = "task-limit-badge";
@@ -354,6 +363,7 @@ function renderAgentControls() {
 function setScreenMode(mode) {
   const next = mode === "workbench" ? "workbench" : "board";
   document.body.dataset.screen = next;
+  terminal.screenChanged();
   if (els.boardScreen) els.boardScreen.hidden = next !== "board";
   if (els.workbench) els.workbench.hidden = next === "board";
   // The board also renders when it is hidden, so scene skins stop their animations.
@@ -368,6 +378,8 @@ function setStageView(view) {
     return;
   }
   STATE.stageView = view;
+  terminal.refresh();
+  classicDesk.refresh();
   const stageEl = document.querySelector("main.stage");
   if (stageEl) {
     stageEl.dataset.view = view;
@@ -556,12 +568,17 @@ function warmGroupSession(groupId) {
   }
 }
 
+const scrollByStream=new Map();
 function selectGroup(groupId, streamKey) {
+  classicDesk.close();
+  if (terminal.active()) closeComposerSuggest();
   const group = STATE.taskGroups.get(groupId);
   if (!group) return;
   warmGroupSession(groupId);
   const nextStreamKey = streamKey || `lead:${groupId}`;
   if (STATE.activeStreamKey && els.promptInput) {
+    if(!els.messages.hidden && !els.workbench.hidden)
+      scrollByStream.set(STATE.activeStreamKey,els.messages.scrollHeight-els.messages.scrollTop-els.messages.clientHeight<30?null:els.messages.scrollTop);
     if (els.promptInput.value) {
       STATE.draftsByStream.set(STATE.activeStreamKey, els.promptInput.value);
     } else {
@@ -584,6 +601,8 @@ function selectGroup(groupId, streamKey) {
   }
   renderAll();
   renderComposerAttachments();
+  const saved=scrollByStream.get(nextStreamKey);
+  if(saved!=null)els.messages.scrollTop=saved;
   els.promptInput.focus();
 }
 
@@ -637,6 +656,7 @@ function ensureGroupMessages(groupId) {
       applyGroupMessages(groupId, data.messages);
       STATE.loadedGroups.add(groupId);
       if (STATE.activeGroupId === groupId) renderAll();
+      if (terminal.active()) window.HUB_BOARD?.renderActivity();
     })
     .catch(() => {
       // The next render asks again.
@@ -698,6 +718,8 @@ function applySkin(skin) {
   if (next === "modern") delete document.body.dataset.skin;
   else document.body.dataset.skin = next;
   document.documentElement.dataset.skin = next;
+  terminal.skinChanged();
+  classicDesk.skinChanged();
   document.querySelectorAll("#skinSeg button").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.skin === next);
   });
@@ -897,7 +919,7 @@ async function createTaskGroup(opts = {}) {
   const res = await apiFetch("/api/groups", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(opts),
+    body: JSON.stringify({subAgents:[], ...opts}),
   });
   const data = await res.json();
   if (!res.ok || data.ok === false) {
@@ -1676,6 +1698,7 @@ function renderModelSelectorBar() {
   }
   els.modelSelect.value = selectedModel;
 
+  els.modelSelect.title = t("selectTheModelForTheCurrentSession") + " · " + (els.modelSelect.selectedOptions[0]?.textContent || "");
   const effortCfg = catalog?.effort;
   if (effortCfg && Array.isArray(effortCfg.options) && effortCfg.options.length > 0) {
     els.effortSelect.hidden = false;
@@ -1683,7 +1706,9 @@ function renderModelSelectorBar() {
     if (!isSubTarget) {
       const defEff = document.createElement("option");
       defEff.value = "";
-      defEff.textContent = t("effortDefault", agentMeta?.defaultEffort || effortCfg.currentValue || "auto");
+      const effort = agentMeta?.defaultEffort || effortCfg.currentValue || "auto";
+      defEff.textContent = document.body.dataset.skin === "roundtable" ? t("effortDefault", effort) : t("default", effort);
+      defEff.title = t("effortDefault", effort);
       els.effortSelect.appendChild(defEff);
     }
     const seenEff = new Set();
@@ -1716,6 +1741,8 @@ function renderModelSelectorBar() {
 function renderStageHeaderAndTabs() {
   const group = getActiveGroup();
   els.workbench.classList.toggle("has-no-task", !group);
+  terminal.refresh();
+  classicDesk.refresh();
   els.chatStageHeader.hidden = !group || STATE.stageView !== "chat";
   els.chatComposerWrap.hidden = !group || STATE.stageView !== "chat";
   if (!group) {
@@ -1825,13 +1852,14 @@ function renderStageHeaderAndTabs() {
   // 忙的时候仍然可以发：默认排队，等这一轮结束再送出；「引导」则打断当前这一轮
   els.sendBtn.disabled = false;
   els.sendBtn.textContent = isBusy ? t("queue") : t("send");
-  els.sendBtn.title = isBusy ? t("sendAutomaticallyAfterThisTurnEnter") : "";
+  els.sendBtn.title = isBusy ? t("sendAutomaticallyAfterThisTurnEnter") : t("enterToSendShiftEnterForA");
   els.stopSessionBtn.hidden = !isBusy;
   if (els.steerBtn) els.steerBtn.hidden = !isBusy;
   // 页面级的「正在工作」提示：对话区顶部一条流动的细线
   document.querySelector("main.stage")?.classList.toggle("is-busy", isBusy);
   renderComposerQueue();
   renderModelSelectorBar();
+  if (terminal.active()) els.promptInput.placeholder = terminal.placeholder();
 }
 
 const BASE_DOC_TITLE = "RoundTable Meeting";
@@ -2708,8 +2736,10 @@ function buildMessageElement(msg, linkedTasks) {
       const fileList = document.createElement("div");
       fileList.className = "msg-file-list";
       for (const f of msg.files) {
-        const chip = document.createElement("span");
+        const chip = document.createElement("button");
+        chip.type="button";
         chip.className = "msg-file-chip";
+        if(f.localPath) chip.dataset.filePath=f.localPath;
         chip.title = f.localPath || f.name;
         chip.textContent = `${f.name} · ${formatFileSize(f.sizeBytes)}`;
         fileList.appendChild(chip);
@@ -2906,39 +2936,6 @@ function renderMessages() {
   }
 }
 
-// 从工具调用里取出涉及的文件：优先用 ACP 的 locations，其次看入参里常见的路径字段
-const TOOL_PATH_KEYS = ["file_path", "filePath", "path", "abs_path", "absolute_path", "notebook_path", "target_file", "filename"];
-const TOOL_WRITE_RE = /^(edit|write|create|update|delete|remove|move|rename|apply_patch|multiedit|str_replace|patch)/i;
-
-function collectSessionFiles(streamKey, cwd) {
-  const files = new Map();
-  const base = (cwd || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  for (const msg of STATE.messagesByStream.get(streamKey) || []) {
-    for (const tool of msg.toolCalls || []) {
-      const paths = [];
-      for (const loc of tool.locations || []) {
-        if (loc && typeof loc.path === "string") paths.push(loc.path);
-      }
-      if (paths.length === 0 && tool.rawInput && typeof tool.rawInput === "object") {
-        for (const key of TOOL_PATH_KEYS) {
-          const v = tool.rawInput[key];
-          if (typeof v === "string" && v.trim()) paths.push(v.trim());
-        }
-      }
-      const changed =
-        ["edit", "delete", "move"].includes(tool.kind) || TOOL_WRITE_RE.test(String(tool.title || "").trim());
-      for (const raw of paths) {
-        const norm = raw.replace(/\\/g, "/");
-        const key = norm.toLowerCase();
-        const rel = base && key.startsWith(`${base}/`) ? norm.slice(base.length + 1) : norm;
-        const prev = files.get(key);
-        files.set(key, { path: raw, rel, changed: Boolean(prev?.changed) || changed, count: (prev?.count || 0) + 1 });
-      }
-    }
-  }
-  return [...files.values()].sort((x, y) => Number(y.changed) - Number(x.changed) || x.rel.localeCompare(y.rel));
-}
-
 const PROGRESS_STATUS = {
   completed: { mark: "✓", text: "complete" },
   in_progress: { mark: "●", text: "inProgress" },
@@ -2952,18 +2949,35 @@ function renderInspectorProgress(group, activeSession) {
   els.inspProgress.innerHTML = "";
   const progress = STATE.progress.get(group.groupId);
   const plan = Array.isArray(activeSession?.plan) ? activeSession.plan : [];
-  const items =
-    progress && progress.items.length > 0
-      ? progress.items
-      : plan.map((p) => ({ title: p.content, status: p.status }));
-  const done = items.filter((i) => i.status === "completed").length;
-  els.inspProgressCount.textContent = items.length > 0 ? `${done}/${items.length}` : "";
-
-  if (!progress?.goal && !progress?.summary && items.length === 0) {
-    els.inspProgress.appendChild(inspEmpty(t("whenATaskHasMultipleStepsThe")));
-    return;
-  }
-
+  const tasks = new Map();
+  for(const task of getGroupTasks(group.groupId)) tasks.set(task.targetSessionKey,task);
+  const parallel = [...tasks.values()].map(task=>({
+    title:STATE.sessions.get(task.targetSessionKey)?.label||task.targetAgent,
+    status:task.status==="running"?"in_progress":task.status==="failed"?"blocked":task.status,
+    note:task.error||task.targetAgent
+  }));
+  const workflow=STATE.workflows.get(group.groupId);
+  const steps=workflow?.status!=="draft" ? workflow?.steps || [] : [];
+  const useWorkflow=steps.length && (workflow.status==="running" || !progress?.items?.length || workflow.updatedAt>=progress.updatedAt);
+  const items=useWorkflow?steps.map(step=>({
+    title:step.name||step.id, note:step.error||step.agent,
+    status:step.status==="running"?"in_progress":["failed","cancelled","blocked"].includes(step.status)?"blocked":step.status,
+  })):progress?.items?.length?progress.items:plan.length?plan.map(p=>({title:p.content,status:p.status})):parallel;
+  const done=items.filter(i=>i.status==="completed").length;
+  const strip=document.getElementById("taskProgress");
+  if(strip.dataset.group!==group.groupId)strip.open=false;
+  strip.dataset.group=group.groupId;
+  const blocked=items.find(i=>i.status==="blocked");
+  const now=blocked||items.find(i=>i.status==="in_progress")||items.find(i=>i.status!=="completed");
+  const summary=document.getElementById("progressNow");
+  strip.hidden=!(items.length||progress?.goal||progress?.summary);
+  if(strip.hidden)return;
+  strip.classList.toggle("blocked",!!blocked);
+  els.inspProgressCount.textContent=items.length?done+"/"+items.length:"";
+  const title=now?.title||(items.length&&done===items.length?t("complete"):progress?.summary||progress?.goal);
+  summary.textContent=(blocked?"! ":"")+(useWorkflow?t("workflow")+" · ":items===parallel?t("subagents")+" · ":"")+title;
+  summary.title=summary.textContent;
+  document.getElementById("progressTrack").innerHTML=items.map(item=>`<i class="step-${escapeHtml(item.status)}" title="${escapeHtml(item.title)}"></i>`).join("");
   const box = document.createElement("div");
   box.className = "insp-progress";
   if (progress?.goal) {
@@ -3010,7 +3024,7 @@ function renderInspectorProgress(group, activeSession) {
   }
   const foot = document.createElement("div");
   foot.className = "insp-meta";
-  foot.textContent = progress
+  foot.textContent = items===parallel ? t("subagents") : useWorkflow ? t("workflow")+" · "+formatTime(workflow.updatedAt) : progress
     ? t("updatedAt", progress.updatedBy && progress.updatedBy !== "user" ? `${progress.updatedBy} ` : "", formatTime(progress.updatedAt))
     : t("fromThisSessionsPlan");
   box.appendChild(foot);
@@ -3139,8 +3153,8 @@ function renderInspector() {
     }
   }
 
-  // 文件：这个会话的工具调用碰过的文件，改过的排前面
-  const files = collectSessionFiles(STATE.activeStreamKey, active?.effectiveCwd || group.cwd);
+  // 主会话集中显示交付，子会话仅显示自己的文件。
+  const files = taskFiles(STATE,group,STATE.activeStreamKey);
   els.inspFileCount.textContent = String(files.length);
   els.inspFiles.innerHTML = "";
   if (files.length === 0) {
@@ -3150,30 +3164,36 @@ function renderInspector() {
       const row = document.createElement("button");
       row.type = "button";
       row.className = `insp-file${f.changed ? " changed" : ""}`;
-      row.title = t("nclickToCopyPath", f.path);
+      row.title = f.path;
       const slash = f.rel.lastIndexOf("/");
       row.innerHTML = `
         <span class="insp-file-mark">${f.changed ? t("edit2") : t("read2")}</span>
         <span class="insp-file-name">${escapeHtml(slash >= 0 ? f.rel.slice(slash + 1) : f.rel)}</span>
         <span class="insp-file-dir">${escapeHtml(slash >= 0 ? f.rel.slice(0, slash) : "")}</span>
       `;
-      row.onclick = () => {
-        void navigator.clipboard?.writeText(f.path).then(() => appendLog(t("copiedPath", f.path)));
-      };
+      row.onclick = () => previewFile(f.path, f.sessionKey);
       els.inspFiles.appendChild(row);
     }
     if (files.length > 60) els.inspFiles.appendChild(inspEmpty(t("moreFiles", files.length - 60)));
   }
 
-  // 产物：这个任务里 Agent 生成的交互组件
+  // 产物：会话中交付的文件与交互组件。
   const artifacts = [...STATE.artifacts.values()]
     .filter((a) => a.groupId === group.groupId)
     .sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-  els.inspArtifactCount.textContent = String(artifacts.length);
-  els.inspArtifacts.innerHTML = "";
-  if (artifacts.length === 0) {
-    els.inspArtifacts.appendChild(inspEmpty(t("noArtifactsYet")));
-  } else {
+  const outputs=files.filter(f=>f.delivery);
+  els.inspArtifactCount.textContent = String(artifacts.length+outputs.length);
+  els.inspArtifacts.replaceChildren();
+  for (const f of outputs) {
+    const row=document.createElement("button");
+    row.className="insp-file changed";
+    row.title=f.path;
+    row.textContent="↗  "+(f.title || f.rel.split("/").pop());
+    row.onclick=()=>previewFile(f.path,f.sessionKey);
+    els.inspArtifacts.append(row);
+  }
+  if (!outputs.length && !artifacts.length) els.inspArtifacts.appendChild(inspEmpty(t("noArtifactsYet")));
+  else {
     for (const art of artifacts) {
       const link = document.createElement("a");
       link.className = "insp-file";
@@ -3201,8 +3221,7 @@ function syncInspectorSections() {
     const body = section.querySelector(".insp-body");
     if (!body) continue;
     const hasContent = [...body.children].some((child) => !child.classList.contains("insp-empty"));
-    // Progress stays open even when empty: its hint tells the user what will appear there.
-    section.open = body.id === "inspContext" ? false : body.id === "inspProgress" ? true : hasContent;
+    section.open = body.id !== "inspContext" && hasContent;
   }
 }
 
@@ -3289,6 +3308,7 @@ function clearTaskSelection() {
 }
 
 function openArchive() {
+  if (terminal.active()) return terminal.search("archive");
   STATE.showArchivedGroups = true;
   STATE.groupSearchQuery = "";
   els.groupSearchInput.value = "";
@@ -3394,6 +3414,14 @@ function scheduleUiRender(regions) {
     uiRegionRafId = 0;
     const regionsToRender = pendingUiRegions;
     pendingUiRegions = 0;
+    if (regionsToRender & UI_REGION.inspector) {
+      if (currentSkinName()==="classic" && !els.boardScreen.hidden) window.HUB_BOARD?.renderActivity();
+      if (!(regionsToRender & UI_REGION.header)) classicDesk.refresh();
+    }
+    if (terminal.active() && (regionsToRender & UI_REGION.inspector)) {
+      window.HUB_BOARD?.renderActivity();
+      terminal.refresh();
+    }
     if (regionsToRender & UI_REGION.sidebar) renderSidebarGroups();
     if (regionsToRender & UI_REGION.header) renderStageHeaderAndTabs();
     if (regionsToRender & UI_REGION.inspector) renderInspector();
@@ -4058,7 +4086,7 @@ function connectWs() {
       }
       // 对话里的工作流预览卡片要跟着状态变
       if (msg.workflow.groupId === STATE.activeGroupId && STATE.stageView === "chat") {
-        scheduleUiRender(UI_REGION.messages);
+        scheduleUiRender(UI_REGION.messages | UI_REGION.inspector);
       }
       window.HUB_APP?.onStateChange?.();
     } else if (msg.type === "settings_updated") {
@@ -4144,6 +4172,7 @@ function connectWs() {
       renderAll();
       appendLog(t("leadChangedForTask", msg.groupId, msg.previousLead, msg.leadAgent));
     } else if (msg.type === "message_upserted") {
+      scheduleUiRender(UI_REGION.inspector);
       notifyLeadTurnFinished(msg.message);
       upsertMessageRecord(msg.message);
       STATE.groupsWithMessages.add(msg.message.groupId);
@@ -4182,6 +4211,7 @@ function connectWs() {
         if (msg.channel === "message") rec.text += msg.text;
         else if (msg.channel === "thought") rec.thoughtText += msg.text;
         scheduleStreamingMessageDom(rec);
+        if(msg.channel==="message" && currentSkinName()==="classic" && msg.groupId===STATE.activeGroupId && msg.streamKey!==STATE.activeStreamKey) classicDesk.refresh();
       }
     } else if (msg.type === "tool_event") {
       appendLog(`[${msg.sessionKey}] tool ${msg.title} (${msg.status || "start"})`);
@@ -4326,9 +4356,18 @@ els.cancelNewTaskBtn.onclick = () => {
   els.newTaskPopover.hidden = true;
 };
 
-let newTaskModels;
+let newTaskModels, newPeers=[];
 const newTaskModelsButton = document.getElementById("newTaskModels");
+const peerButton=document.createElement("button");
+peerButton.type="button";peerButton.className="alma-btn alma-btn-outline alma-btn-sm";
+peerButton.textContent=delegateLabel([]);
+newTaskModelsButton.before(peerButton);
+peerButton.onclick=()=>chooseDelegates(STATE.newTaskLead,newTaskModels?.modelAllowlist,newPeers,ids=>{
+  newPeers=ids;peerButton.textContent=delegateLabel(ids);
+});
 function setNewTaskModels(options) {
+  if(options) newPeers=newPeers.filter(id=>options.modelAllowlist[id]?.length);
+  peerButton.textContent=delegateLabel(newPeers);
   newTaskModels = options;
   newTaskModelsButton.textContent = modelLimitLabel(options?.modelAllowlist);
   newTaskModelsButton.classList.toggle("is-limited", Boolean(options));
@@ -4355,6 +4394,7 @@ els.newTaskPopover.onsubmit = async (e) => {
   }
   const created = await createTaskGroup({
     ...selection,
+    subAgents:newPeers,
     title: title || undefined,
     leadAgent: STATE.newTaskLead,
     cwd: cwd || undefined,
@@ -4362,11 +4402,13 @@ els.newTaskPopover.onsubmit = async (e) => {
   });
   // 目录写错时保留表单内容，改完再提交
   if (created === false) return;
+  newPeers=[];
   setNewTaskModels(undefined);
   els.newTaskTitleInput.value = "";
   if (els.newTaskCwdInput) els.newTaskCwdInput.value = "";
   if (extraInput) extraInput.value = "";
   els.newTaskPopover.hidden = true;
+  if (terminal.active()) terminal.closePanels();
 };
 
 const restoreArchivedBtn = document.getElementById("restoreArchivedBtn");
@@ -4391,7 +4433,8 @@ let lastEscStopAt = 0;
 
 function setStopHint(text) {
   if (!els.stopSessionBtn) return;
-  els.stopSessionBtn.textContent = text || t("stop");
+  els.stopSessionBtn.dataset.hint = text || "";
+  els.stopSessionBtn.textContent = (document.body.dataset.skin === "roundtable" && text) || t("stop");
   els.stopSessionBtn.classList.toggle("is-armed", Boolean(text));
 }
 
@@ -4521,12 +4564,14 @@ function renderComposerSuggestList() {
   els.composerSuggest.innerHTML = SUGGEST_STATE.items
     .map((it, idx) => {
       const activeCls = idx === SUGGEST_STATE.index ? " active" : "";
+      if (terminal.active() && it.section) return terminal.suggestion(it,idx,SUGGEST_STATE.items[idx-1],activeCls);
       return `<button type="button" class="composer-suggest-item${activeCls}" data-suggest-idx="${idx}">
         <span class="composer-suggest-main">${escapeHtml(it.label)}</span>
         <span class="composer-suggest-desc">${escapeHtml(it.desc || "")}</span>
       </button>`;
     })
     .join("");
+  if (terminal.active()) els.composerSuggest.querySelector(".active")?.scrollIntoView({block:"nearest"});
   els.composerSuggest.querySelectorAll("[data-suggest-idx]").forEach((btn) => {
     btn.onmousedown = (e) => {
       e.preventDefault();
@@ -4541,6 +4586,13 @@ function applyComposerSuggestItem(idx) {
   const val = els.promptInput.value;
   const before = val.slice(0, SUGGEST_STATE.replaceStart);
   const after = val.slice(SUGGEST_STATE.replaceEnd);
+  if (item.run && terminal.active()) {
+    els.promptInput.value = before + after;
+    closeComposerSuggest();
+    resizePromptInput();
+    item.run();
+    return;
+  }
   const inserted = item.insertText;
   els.promptInput.value = `${before}${inserted}${after}`;
   const cursor = before.length + inserted.length;
@@ -4618,6 +4670,7 @@ function updateComposerSuggest() {
       desc: c.hint || c.description || "",
       insertText: `/${c.name} `,
     }));
+    if (terminal.active()) SUGGEST_STATE.items = terminal.commands(q, SUGGEST_STATE.items);
     renderComposerSuggestList();
     return;
   }
@@ -4679,6 +4732,10 @@ els.themeToggleBtn.onclick = () => {
 };
 
 els.sendBtn.onclick = () => {
+  if (terminal.active() && SUGGEST_STATE.items[SUGGEST_STATE.index]?.run) {
+    applyComposerSuggestItem(SUGGEST_STATE.index);
+    return;
+  }
   closeComposerSuggest();
   void sendPrompt();
 };
@@ -4807,6 +4864,8 @@ async function exportGroupMarkdown(group = getActiveGroup()) {
 }
 
 function openNewTaskPopover() {
+  if (terminal.active()) terminal.sidebar();
+  classicDesk.sidebar();
   if (STATE.stageView !== "chat") {
     setStageView("chat");
   }
@@ -4902,6 +4961,7 @@ function buildQuickSwitcherItems(queryRaw) {
 }
 
 function renderQuickSwitcherList() {
+  if (terminal.active()) return terminal.results();
   if (!els.quickSwitcherList) return;
   const items = buildQuickSwitcherItems(els.quickSwitcherInput?.value || "");
   STATE.qsItems = items;
@@ -4942,6 +5002,7 @@ function renderQuickSwitcherList() {
 }
 
 function openQuickSwitcher() {
+  if (terminal.active()) return terminal.search("all");
   if (!els.quickSwitcherBackdrop) return;
   els.quickSwitcherBackdrop.hidden = false;
   if (els.quickSwitcherInput) els.quickSwitcherInput.value = "";
@@ -4953,6 +5014,7 @@ function openQuickSwitcher() {
 function closeQuickSwitcher() {
   if (!els.quickSwitcherBackdrop) return;
   els.quickSwitcherBackdrop.hidden = true;
+  terminal.closeSearch();
 }
 
 if (els.groupSearchInput) {
@@ -4986,7 +5048,8 @@ if (els.quickSwitcherBackdrop) {
 if (els.quickSwitcherInput) {
   els.quickSwitcherInput.addEventListener("input", () => {
     STATE.qsActiveIndex = 0;
-    renderQuickSwitcherList();
+    if (terminal.active()) terminal.query();
+    else renderQuickSwitcherList();
   });
   els.quickSwitcherInput.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -5006,7 +5069,7 @@ if (els.quickSwitcherInput) {
       e.preventDefault();
       const target = STATE.qsItems[STATE.qsActiveIndex];
       if (target) {
-        closeQuickSwitcher();
+        if (!target.more) closeQuickSwitcher();
         target.run();
       }
     }
@@ -5053,9 +5116,10 @@ window.addEventListener("blur", () => syncAttentionIndicators());
 document.addEventListener("visibilitychange", () => syncAttentionIndicators());
 
 document.addEventListener("keydown", (e) => {
-  if (e.isComposing || e.keyCode === 229 || e.target.closest?.(".board-overlay[open]")) return;
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector("dialog[open]")) return;
   const key = e.key.toLowerCase();
 
+  if (terminal.active() && terminal.key(e)) return;
   if ((e.ctrlKey || e.metaKey) && key === "k") {
     e.preventDefault();
     if (els.quickSwitcherBackdrop && !els.quickSwitcherBackdrop.hidden) {
@@ -5368,6 +5432,7 @@ window.HUB_APP = {
   STATE,
   els,
   getState: () => STATE,
+  ensureGroupMessages,
   getAgentModelCatalog: (agentId) => getAgentCatalog(agentId),
   escapeHtml,
   formatTime,
@@ -5405,6 +5470,21 @@ window.HUB_APP = {
   onStateChange: null,
   onResourcesUpdated: null,
 };
+
+classicDesk.mount({getActiveGroup,openNewTaskPopover,openQuickSwitcher,exportGroupMarkdown,toggleArchiveTaskGroup});
+terminal.mount({
+  getActiveGroup, getActiveStreamSession, toggleArchiveTaskGroup, openNewTaskPopover,
+  buildQuickSwitcherItems, closeQuickSwitcher, exportGroupMarkdown, closeComposerSuggest,
+  suggest: () => {
+    const caret = els.promptInput.selectionStart || 0;
+    const commands = getActiveStreamSession()?.availableCommands || [];
+    Object.assign(SUGGEST_STATE, { index:0, replaceStart:caret, replaceEnd:caret,
+      items: terminal.commands("", commands.map(c => ({label:"/"+c.name, desc:c.hint || c.description, insertText:"/"+c.name+" "}))) });
+    els.promptInput.focus();
+    renderComposerSuggestList();
+  },
+  waitForHistory: id => groupMessageLoads.get(id)
+});
 
 // Init theme & connections
 localizeDocument();

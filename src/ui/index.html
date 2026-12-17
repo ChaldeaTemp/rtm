@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="/ui/board-roundtable.css" />
   <link rel="stylesheet" href="/ui/roundtable-workbench.css" />
   <link rel="stylesheet" href="/ui/workbench-home.css" />
+  <link rel="stylesheet" href="/ui/terminal.css" />
+  <link rel="stylesheet" href="/ui/session.css" />
 </head>
 <body data-screen="board">
   <!-- 在首帧绘制前套用主题，避免深色模式启动时先闪一下浅色 -->
@@ -184,6 +186,11 @@
 
       <div id="sessionTabs" class="session-tabs" hidden></div>
 
+      <details id="taskProgress" hidden>
+        <summary><b data-i18n="progress">进度</b><strong id="inspProgressCount"></strong>
+          <span id="progressTrack"></span><span id="progressNow"></span><span class="progress-chevron">⌄</span></summary>
+        <div id="inspProgress" class="insp-body"></div>
+      </details>
       <div id="permBanner" class="perm-banner" hidden></div>
       <div id="questionBanner" class="perm-banner question-banner" hidden></div>
       <div id="boardResumeBanner" class="perm-banner perm-row" hidden>
@@ -240,10 +247,6 @@
     <aside class="inspector">
       <div id="inspHead" class="insp-head"></div>
       <div class="insp-scroll">
-        <details class="insp-sec" open>
-          <summary><span data-i18n="progress">进度</span><span id="inspProgressCount" class="insp-count"></span></summary>
-          <div id="inspProgress" class="insp-body"></div>
-        </details>
         <details class="insp-sec" open>
           <summary><span data-i18n="context">上下文</span></summary>
           <div id="inspContext" class="insp-body"></div>

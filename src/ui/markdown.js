@@ -241,8 +241,30 @@ function isSafeLinkUrl(url) {
   if (!trimmed) return false;
   if (trimmed.startsWith("#") || trimmed.startsWith("/artifacts/")) return true;
   if (/^https?:\/\//i.test(trimmed)) return true;
-  if (/^file:\/\/\//i.test(trimmed)) return true;
   return false;
+}
+
+function markdownLinkPattern() {
+  return /\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g;
+}
+function linkDestination(raw) {
+  return raw.trim().replace(/\s+"[^"]*"$/, "").replace(/^<(.+)>$/, "$1");
+}
+function isWorkspaceLink(dest) {
+  if (!dest || /^(?:#|\/artifacts\/|[\\/]{2})/.test(dest)) return false;
+  if (/^[a-z]:[\\/]|^file:\/\/\//i.test(dest)) return true;
+  return !/^[a-z][\w+.-]*:/i.test(dest) && /[\\/]|\.[a-z\d]{1,12}(?:[?#]|$)/i.test(dest);
+}
+export function linkedFiles(text) {
+  const items = [];
+  for (const [, title, raw] of String(text || "").matchAll(markdownLinkPattern())) {
+    const path = linkDestination(raw);
+    if (isWorkspaceLink(path)) items.push({ path, title });
+  }
+  return items;
+}
+function fileLink(dest, label) {
+  return `<button type="button" class="workspace-link" data-file-path="${escapeHtml(dest)}">${label}</button>`;
 }
 
 function renderInline(rawText) {
@@ -252,19 +274,21 @@ function renderInline(rawText) {
   // Extract inline code spans first so inner symbols are never parsed as emphasis/links.
   text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
     const idx = placeholders.length;
-    placeholders.push(`<code>${escapeHtml(code)}</code>`);
+    const formatted = `<code>${escapeHtml(code)}</code>`;
+    placeholders.push(isWorkspaceLink(code) && /\.[\w]+(?:[:#]L?\d+)?$/.test(code) && !/[\n<>|]/.test(code)
+      ? fileLink(code, formatted) : formatted);
     return `\u0000CODE_${idx}\u0000`;
   });
 
   // Extract markdown links before HTML escaping so URL characters keep structure cleanly.
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)/g, (full, label, rawDest) => {
-    const dest = rawDest.replace(/\s+"[^"]*"$/, "");
-    if (!isSafeLinkUrl(dest)) return full;
+  text = text.replace(markdownLinkPattern(), (full, label, rawDest) => {
+    const dest = linkDestination(rawDest);
+    const local = isWorkspaceLink(dest);
+    if (!local && !isSafeLinkUrl(dest)) return full;
     const idx = placeholders.length;
     const innerLabel = formatInlineEmphasis(escapeHtml(label));
-    placeholders.push(
-      `<a href="${escapeHtml(dest)}" target="_blank" rel="noopener noreferrer">${innerLabel}</a>`
-    );
+    placeholders.push(local ? fileLink(dest, innerLabel) :
+      `<a href="${escapeHtml(dest)}" target="_blank" rel="noopener noreferrer">${innerLabel}</a>`);
     return `\u0000CODE_${idx}\u0000`;
   });
 
@@ -784,7 +808,7 @@ export function renderUnifiedDiff(oldText, newText, filePath) {
   }
 
   if (!hasChanges) {
-    return `<div class="diff-view">${filePath ? `<div class="diff-file-head">${escapeHtml(filePath)}</div>` : ""}<div class="diff-empty">${th("fileContentsAreIdentical")}</div></div>`;
+    return `<div class="diff-view">${filePath ? `<div class="diff-file-head">${fileLink(filePath,escapeHtml(filePath))}</div>` : ""}<div class="diff-empty">${th("fileContentsAreIdentical")}</div></div>`;
   }
 
   let rowsHtml = "";
@@ -809,7 +833,7 @@ export function renderUnifiedDiff(oldText, newText, filePath) {
     idx++;
   }
 
-  const headerHtml = filePath ? `<div class="diff-file-head">${escapeHtml(filePath)}</div>` : "";
+  const headerHtml = filePath ? `<div class="diff-file-head">${fileLink(filePath,escapeHtml(filePath))}</div>` : "";
   return `<div class="diff-view">${headerHtml}<table class="diff-table"><tbody>${rowsHtml}</tbody></table></div>`;
 }
 

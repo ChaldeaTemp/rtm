@@ -1,57 +1,8 @@
-// Classic skin task board: an isometric register scene over the real board cards.
-// Business state, actions and the task detail dialog stay in board.js; this module only maps
-// cards to three banks, draws the scene, animates presentation and fills classic panels.
+import { activity, esc, statusLabel, tr } from "./terminal-flow.js";
+import { getLocale,t,th } from "./i18n.js";
+import { ATTENTION_REASONS,attentionReason,buildClassicModel,summarizeAgents,summarizeMcp,summarizeResources } from "./board-classic-model.js";
+import { paintLoom } from "./loom.js";
 
-import { getLocale, t, th } from "./i18n.js";
-import {
-  ATTENTION_REASONS,
-  CLASSIC_GROUPS,
-  PREVIEW_SLOTS,
-  attentionReason,
-  buildClassicModel,
-  categoryIndex,
-  summarizeAgents,
-  summarizeMcp,
-  summarizeResources,
-  updateFeatured,
-} from "./board-classic-model.js";
-
-const NS = "http://www.w3.org/2000/svg";
-// Scene drawn in 1380×720 units; the visible window is the viewBox below. Every shape, hit
-// area and animation uses these same units.
-const VIEWBOX = "100 85 1170 620";
-
-// A shallow oblique projection: u runs right (barely descending), v comes toward the viewer
-// (down and slightly left), z is up. Text is never projected; it is drawn upright at the
-// centre of the face it labels, so the scene stays readable.
-const PROJ = { b: 0.42, c: 0.18, d: 0.55 };
-const point = (x, y, u, v, z = 0) => [x + u - PROJ.b * v, y + PROJ.c * u + PROJ.d * v - z];
-const round = (p) => p.map((n) => Math.round(n * 10) / 10);
-
-// Agent CPU: a substrate with a raised chip. Ports sit on the substrate's top edges.
-const CPU = { x: 623, y: 290, w: 146, d: 124 };
-const CHIP = point(CPU.x, CPU.y, 22, 18, 10);
-const CPU_PORTS = {
-  queued: round(point(CPU.x, CPU.y, 0, 70, 10)),
-  running: round(point(CPU.x, CPU.y, CPU.w, 40, 10)),
-  attention: round(point(CPU.x, CPU.y, CPU.w, 100, 10)),
-};
-const CPU_OUT = [round(point(CHIP[0], CHIP[1], 51, 41, 22)), round(point(CPU.x, CPU.y, 73, 62, 10))];
-
-// Banks: a base of 230×82 with three sockets. Each trace runs from its CPU port along a
-// horizontal, a vertical at `busX`, and a horizontal into the bank's side port.
-const BANKS = {
-  queued: { index: 0, x: 190, y: 330, side: "right", busX: 500 },
-  running: { index: 1, x: 930, y: 190, side: "left", busX: 830 },
-  attention: { index: 2, x: 950, y: 480, side: "left", busX: 850 },
-};
-for (const [key, bank] of Object.entries(BANKS)) {
-  const from = CPU_PORTS[key];
-  const to = round(point(bank.x, bank.y, bank.side === "right" ? 236 : -6, 41, 5));
-  bank.route = [from, [bank.busX, from[1]], [bank.busX, to[1]], to];
-}
-const BASE = ["var(--bg)", "var(--bg-panel)", "var(--cb-side)"];
-const RAISED = ["var(--bg-elevated)", "var(--bg-panel)", "var(--cb-side)"];
 const GROUP_LABEL = { queued: "boardColQueued", running: "boardColRunning", attention: "classicAttention" };
 const REASON_LABEL = { decision: "boardColDecision", review: "boardColReview", failed: "boardColFailed" };
 const MODULES = {
@@ -62,217 +13,155 @@ const MODULES = {
 };
 
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-const pts = (list) => list.map((p) => p.join(",")).join(" ");
-const pathD = (list) => "M " + list.map((p) => p.join(" ")).join(" L ");
 const pad2 = (n) => String(n).padStart(2, "0");
-const slotPos = (bank, i) => point(bank.x, bank.y, 19 + i * 75, 16, 10);
-const landing = (bank, i) => slotPos(bank, i).map((v, j) => v + (j === 0 ? 4 : 3));
-
-function el(tag, attrs, parent) {
-  const node = document.createElementNS(NS, tag);
-  for (const key in attrs) if (attrs[key] !== undefined) node.setAttribute(key, attrs[key]);
-  parent?.append(node);
-  return node;
-}
-
-function txt(x, y, text, attrs, parent) {
-  const node = el("text", { x, y, ...attrs }, parent);
-  node.textContent = text;
-  return node;
-}
-
-function box(parent, x, y, w, depth, h, colors, capClass = "") {
-  const p = (u, v, z = 0) => point(x, y, u, v, z);
-  const a = p(0, 0, h), b = p(w, 0, h), c = p(w, depth, h), f = p(0, depth, h);
-  el("polygon", { points: pts([p(3, 5), p(w + 9, 5), p(w + 9, depth + 8), p(3, depth + 8)]), class: "cb-shadow" }, parent);
-  el("polygon", { points: pts([f, c, p(w, depth), p(0, depth)]), fill: colors[1], class: "cb-edge" }, parent);
-  el("polygon", { points: pts([b, c, p(w, depth), p(w, 0)]), fill: colors[2], class: "cb-edge" }, parent);
-  el("polygon", { points: pts([a, b, c, f]), fill: colors[0], class: `cb-edge ${capClass}`.trim() }, parent);
-}
-
-// Decorations painted onto a top face (marks, insets) follow the projection.
-const topFace = (parent, x, y) => el("g", { transform: `matrix(1 ${PROJ.c} ${-PROJ.b} ${PROJ.d} ${x} ${y})` }, parent);
-
-// Upright text centred on a screen point.
-function faceText(parent, [x, y], text, cls, dy = 0) {
-  return txt(Math.round(x * 10) / 10, Math.round((y + dy) * 10) / 10, text, { "text-anchor": "middle", "dominant-baseline": "central", class: cls }, parent);
-}
-
-function shortId(card) {
-  return String(card.groupId || "").replace(/^grp-/, "").slice(0, 4);
-}
-
 export function createClassicBoard(api) {
-  let root = null;
-  const dom = {};
-  let active = false;
-  let model = buildClassicModel([]);
-  let featured = { queued: [], running: [], attention: [] };
-  let prevIndex = null;
-  let prevFeatured = null;
-  let lastSignature = "";
-  let selected = "";
-  let selectedByUser = false;
-  let projectOptions = "";
-  let introDone = false;
-  let intro = null;
-  let wasVisible = false;
-  const flying = new Map();
-  const pendingPins = new Set();
-  let pendingFocusId = "";
-  let closing = null;
-  let tooltipFor = null;
-
-  const config = { scope: "", seq: 0, controller: null, entries: new Map() };
-
-  // ---- Mount / lifecycle ---------------------------------------------------------------
-
-  function mount() {
-    if (root?.isConnected) return;
-    root = document.createElement("div");
-    root.className = "cb-root";
-    root.hidden = true;
-    root.innerHTML = `
-      <div class="cb-toolbar">
-        <div class="cb-context">
-          <label class="cb-label" for="cbProject"></label>
-          <select id="cbProject" class="cb-project"></select>
-          <span class="cb-divider"></span>
-          <span class="cb-label" data-cb="tasksLabel"></span>
-          <span class="cb-mono" data-cb="activeCount"></span>
-        </div>
-        <div class="cb-actions">
-          <button type="button" class="alma-btn alma-btn-outline alma-btn-sm" data-cb="replay"></button>
-        </div>
-      </div>
-      <div class="cb-stage alma-box">
-        <span class="alma-box-label" data-cb="stageLabel"></span><span class="alma-box-corner-tl">┌</span><span class="alma-box-corner-tr">┐</span><span class="alma-box-corner-bl">└</span><span class="alma-box-corner-br">┘</span>
-        <div class="cb-annotation" data-cb="annotation"></div>
-        <svg class="cb-scene" viewBox="${VIEWBOX}" role="group" preserveAspectRatio="xMidYMid meet">
-          <defs><pattern id="cbGrid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".65" class="cb-grid-dot" /></pattern></defs>
-          <rect x="25" y="25" width="1330" height="675" fill="url(#cbGrid)" />
-          <g class="cb-traces"></g><g class="cb-modules"></g><g class="cb-flight" aria-hidden="true"></g>
-        </svg>
-      </div>
-      <footer class="cb-footer">
-        <span><i class="cb-dot"></i><span data-cb="footPreview"></span></span>
-        <span data-cb="footStack"></span>
-        <span class="cb-status" role="status" data-cb="status"></span>
-        <span class="cb-footnote" data-cb="footScope"></span>
-      </footer>
-      <div class="cb-tooltip" hidden></div>`;
-    const anchor = api.screen.querySelector(".board-main");
-    anchor.before(root);
-    for (const node of root.querySelectorAll("[data-cb]")) dom[node.dataset.cb] = node;
-    dom.project = root.querySelector("#cbProject");
-    dom.projectLabel = root.querySelector('label[for="cbProject"]');
-    dom.svg = root.querySelector(".cb-scene");
-    dom.traces = root.querySelector(".cb-traces");
-    dom.modules = root.querySelector(".cb-modules");
-    dom.flight = root.querySelector(".cb-flight");
-    dom.stage = root.querySelector(".cb-stage");
-    dom.tooltip = root.querySelector(".cb-tooltip");
-
-    dom.project.addEventListener("change", () => {
-      api.setProject(dom.project.value);
-      api.renderBody();
-    });
-    dom.replay.addEventListener("click", () => {
-      if (intro) skipIntro();
-      else void playIntro();
-    });
-    // Any interaction with the scene ends the intro so the page is never held hostage.
-    dom.stage.addEventListener("pointerdown", () => intro && skipIntro());
-    dom.stage.addEventListener("keydown", () => intro && skipIntro());
+  const dom={},config={scope:"",seq:0,entries:new Map()};
+  let closing,root,model,projectOptions="",active=false,focused="",raf=0,last=0,lanes=[],paused=false,elapsed=0;
+  const panel=(kind,label,count)=>`<section class="loom-box ${kind}"><button type="button" class="loom-label" data-cb-command="${kind}">[ ${label} · ${count} ]</button><div class="loom-stack"></div></section>`;
+  function mount(){
+    if(root)return;
+    root=document.createElement("div");
+    root.className="cb-root loom";
+    root.innerHTML=`<nav class="loom-nav">
+      <select id="cbProject"></select><div class="loom-config"></div>
+      <button data-cb-command="finished"></button>
+      <button data-cb-command="pause"></button>
+      <div class="loom-modes"><button data-cb-command="all"></button><button data-cb-command="focus"></button></div>
+      <button class="loom-new" data-cb-command="publish"></button></nav>
+      <section class="loom-box loom-live"><span class="loom-label"></span><span class="loom-count"></span><div class="loom-tracks"></div></section>
+      <div class="loom-lists">${panel("attention","",0)}${panel("queued","",0)}</div>`;
+    api.screen.querySelector(".board-main").before(root);
+    dom.project=root.querySelector("select");
+    dom.tracks=root.querySelector(".loom-tracks");
+    dom.tracks.onscroll=requestPaint;
+    dom.tracks.addEventListener("transitionend",requestPaint);
+    new ResizeObserver(requestPaint).observe(dom.tracks);
+    dom.project.onchange=()=>{api.setProject(dom.project.value);focused="";api.renderBody()};
+    root.onclick=e=>{
+      const origin=e.target.closest("button");
+      if(!origin)return;
+      const key=origin.dataset.cbCommand,id=origin.closest("[data-track]")?.dataset.track||origin.dataset.task;
+      if(key==="open"){api.openWorkbench(id);return}
+      if(key==="detail"){api.openOverlay({groupId:id,originGroupId:id},origin);return}
+      if(key==="publish"||key==="finished"){openPanel({type:key,query:""},origin);return}
+      if(key==="attention"||key==="queued"){openPanel({type:"group",key,query:""},origin);return}
+      if(Object.hasOwn(MODULES,key)){openModule(key,origin);return}
+      if(key==="pause")paused=!paused;
+      if(key==="all")focused="";
+      if(key==="focus")focused=focused||lanes[0]?.id||"";
+      if(key==="toggle")focused=focused===id?"":id;
+      render();
+      if(focused)root.querySelector(".is-focus")?.scrollIntoView({block:"nearest",behavior:reducedMotion()?"instant":"smooth"});
+    };
   }
-
-  function deactivate() {
-    if (!active) return;
-    active = false;
-    cancelAnimations();
-    prevIndex = null;
-    lastSignature = "";
-    hideTip();
-    config.controller?.abort();
-    config.controller = null;
-    config.seq++;
-    config.scope = "";
-    if (root) root.hidden = true;
+  function deactivate(){
+    active=false;
+    if(root)root.hidden=true;
+    cancelAnimationFrame(raf);raf=0;last=0;
+    config.controller?.abort();config.seq++;config.scope="";
   }
-
-  function cancelAnimations() {
-    if (intro) {
-      for (const anim of intro.anims) anim.cancel();
-      intro = null;
+  function paint(now){
+    raf=0;
+    if(!active||api.screen.hidden)return;
+    const still=paused||reducedMotion();
+    if(!still)elapsed+=Math.min(60,now-(last||now))/1000;
+    last=now;
+    const bounds=dom.tracks.getBoundingClientRect();
+    for(const item of lanes){
+      const rect=item.canvas.getBoundingClientRect();
+      if(rect.bottom>bounds.top && rect.top<bounds.bottom)paintLoom(item,elapsed);
     }
-    for (const flight of flying.values()) flight.anim?.cancel();
-    flying.clear();
-    dom.flight?.replaceChildren();
-    updateReplayButton();
+    if(!still&&lanes.length)raf=requestAnimationFrame(paint);
   }
-
-  // ---- Render ----------------------------------------------------------------------------
-
-  function render() {
+  function requestPaint(){if(active&&!raf)raf=requestAnimationFrame(paint)}
+  function fill(node,html){
+    if(node._markup!==html){node.innerHTML=html;node._markup=html}
+  }
+  function render(){
     mount();
-    const state = api.getState();
-    const visible = !api.screen.hidden;
-    if (!visible) {
-      deactivate();
-      return;
+    if(api.screen.hidden){deactivate();return}
+    active=true;root.hidden=false;
+    const state=api.getState();
+    model=buildClassicModel(api.getCards(),{project:api.getProject(),projectKey:api.projectKey});
+    renderToolbar(state);
+    if(currentScope()!==config.scope)ensureConfig();
+    const counts=moduleCounts(state);
+    fill(root.querySelector(".loom-config"),Object.entries(counts).map(([key,a])=>
+      `<button data-cb-command="${key}">${key==="agents"?"Agent":key==="mcp"?"MCP":t(key==="rules"?"rules":"skillIndex")} ${a.text}</button>`).join(""));
+    const waiting=model.groups.attention.filter(c=>c.board.status==="running"&&!c.board.interrupted&&!c.board.stalled);
+    const live=[...model.groups.running,...waiting].sort((a,b)=>a.board.queuedAt-b.board.queuedAt);
+    if(!live.some(c=>c.groupId===focused))focused="";
+    const label=(cmd,str)=>{const el=root.querySelector('[data-cb-command="'+cmd+'"]');el.textContent=str;return el};
+    label("finished",t("classicDone")+" "+model.done.length);
+    label("publish","+ "+t("newTask"));
+    label("pause",paused?tr("继续动效","Play"):tr("暂停动效","Pause")).disabled=reducedMotion();
+    label("all",tr("总览","Overview")).ariaPressed=String(!focused);
+    label("focus",tr("聚焦","Focus")).ariaPressed=String(!!focused);
+    root.querySelector(".loom-live .loom-label").textContent=tr("[ 任务调度 ]","[ Tasks ]");
+    for(const key of ["attention","queued"]){
+      const list=model.groups[key];
+      label(key,"[ "+t(GROUP_LABEL[key])+" · "+pad2(list.length)+" ]");
+      fill(root.querySelector("."+key+" .loom-stack"),list.map((card,i)=>
+        `<button class="loom-list-row" data-cb-command="detail" data-task="${esc(card.groupId)}">
+        <span class="${attentionReason(card)||""}">${esc(key==="queued"?pad2(i+1):reasonText(card))}</span>
+        <strong>${esc(api.getCardTitle(card))}</strong><small>${esc(key==="queued"?api.getLeadLabel(card):api.getCardNumber(card))}</small></button>`).join("")||'<small>—</small>');
     }
-    const becameVisible = !active || !wasVisible;
-    active = true;
-    wasVisible = true;
-    root.hidden = false;
-
-    const loaded = state.boardLoaded === true;
-    model = buildClassicModel(api.getCards(), { project: api.getProject(), projectKey: api.projectKey });
-    const index = categoryIndex(model);
-    const arrivals = new Map(CLASSIC_GROUPS.map((key) => [key, []]));
-    const moves = [];
-    if (prevIndex && loaded) {
-      for (const [id, to] of index) {
-        const from = prevIndex.get(id);
-        if (!from || from === to || !CLASSIC_GROUPS.includes(to)) continue;
-        arrivals.get(to).push(id);
-        if (CLASSIC_GROUPS.includes(from)) moves.push({ id, from, to });
+    const old=new Map(lanes.map(l=>[l.id,l]));
+    let children=0;
+    const track=dom.tracks;
+    track.classList.toggle("has-focus",!!focused);
+    if(live.length)track.querySelector(".loom-empty")?.remove();
+    lanes=live.map((card,i)=>{
+      const id=card.groupId,focus=focused===id;
+      const rows=activity(card).rows;
+      const main=rows.shift();
+      for(const row of rows){
+        const sess=state.sessions.get(row.sessionKey);
+        if(sess?.status==="busy"||sess?.status==="starting")row.status="running";
+        if(sess?.status==="error")row.status="failed";
+        if([...state.pendingPermissions.values(),...state.pendingQuestions.values()].some(p=>p.sessionKey===row.sessionKey))row.status="waiting";
+        row.text=sess?.lastTool||sess?.label||row.text||row.name;
       }
-    }
-    for (const id of pendingPins) {
-      const key = index.get(id);
-      if (!key) continue;
-      pendingPins.delete(id);
-      if (CLASSIC_GROUPS.includes(key) && !arrivals.get(key).includes(id)) arrivals.get(key).push(id);
-    }
-    prevFeatured = featured;
-    featured = updateFeatured(featured, model.groups, arrivals);
-    if (loaded) prevIndex = index;
-
-    if (!selectedByUser || !CLASSIC_GROUPS.includes(selected)) selected = defaultSelected();
-
-    renderToolbar(state, loaded);
-    if (becameVisible || currentScope() !== config.scope) ensureConfig(becameVisible);
-
-    const signature = sceneSignature(state, loaded);
-    if (signature !== lastSignature) {
-      lastSignature = signature;
-      drawScene(state, loaded);
-    }
-    applySelection();
-    if (pendingFocusId) focusPublished();
-
-    if (!loaded) setStatus(t("classicStatusWaiting"));
-    else if (!introDone) {
-      introDone = true;
-      void playIntro();
-    } else if (moves.length && !intro) startMoves(moves);
-  }
-
-  function defaultSelected() {
-    if (model.groups.attention.length) return "attention";
-    if (model.groups.running.length) return "running";
-    return "queued";
+      children+=rows.length;
+      let item=old.get(id);
+      if(!item){
+        const el=document.createElement("article");
+        el.className="loom-track";el.dataset.track=id;
+        el.innerHTML='<button data-cb-command="open"></button><button class="loom-art" data-cb-command="toggle"><canvas></canvas></button><button data-cb-command="detail"></button><div class="loom-children"></div>';
+        item={id,el,canvas:el.querySelector("canvas")};
+      }
+      old.delete(id);
+      const {el}=item;
+      const [lead,art,end,extra]=el.children;
+      el.classList.toggle("is-focus",focus);
+      if(track.children[i]!==el)track.insertBefore(el,track.children[i]||null);
+      const done=rows.filter(r=>r.status==="completed").length;
+      const warning=card.waiting||rows.some(r=>r.status==="waiting");
+      const summary=warning?reasonText(card)||tr("待确认","Waiting"):rows.some(r=>r.status==="running")?tr("并行执行","Running"):
+        done&&done===rows.length?tr("汇总中","Collecting"):t("inProgress");
+      const title=api.getCardTitle(card);
+      lead.title=t("openWorkbench")+" · "+title;
+      fill(lead,`<small>${esc(api.getCardNumber(card))}</small><strong>${esc(title)}</strong><span>● ${esc(api.getLeadLabel(card))}</span>`);
+      art.title=focus?tr("返回总览","Overview"):tr("聚焦","Focus");
+      art.setAttribute("aria-label",title+" · "+art.title);
+      end.classList.toggle("waiting",!!warning);
+      fill(end,`<strong>${esc(summary)}</strong><small>${rows.length?tr("已回传 ","Returned ")+done+" / "+rows.length:tr("主会话","Lead")}</small>`);
+      Object.assign(item,{focus,compact:!!focused&&!focus,rows:rows.length?rows:[main],warning,mainOnly:!rows.length});
+      fill(extra,focus?(rows.length?rows:[main]).map(row=>{
+        const rec=state.sessions.get(row.sessionKey);
+        return `<button data-stream="${esc(row.key)}"><b>${esc(row.name)}</b>　${esc(statusLabel(row.status))}<small>${esc(rec?.lastTool||row.text)}</small></button>`;
+      }).join(""):"");
+      extra.onclick=e=>{
+        const key=e.target.closest("button")?.dataset.stream;
+        if(key){api.openWorkbench(id);window.HUB_APP.selectGroup(id,key)}
+      };
+      return item;
+    });
+    for(const item of old.values())item.el.remove();
+    if(!lanes.length)fill(track,`<div class="loom-empty"><button data-cb-command="publish">＋ ${t("newTask")}</button><span>${state.boardLoaded?tr("暂无运行中的任务","No running tasks"):t("classicStatusWaiting")}</span></div>`);
+    else track._markup=null;
+    root.querySelector(".loom-count").textContent=live.length+tr(" 个主会话   /   "," leads   /   ")+children+tr(" 个子会话"," delegates");
+    requestPaint();
   }
 
   function renderToolbar(state, loaded) {
@@ -290,277 +179,7 @@ export function createClassicBoard(api) {
       projectOptions = options;
     }
     dom.project.value = current;
-    dom.projectLabel.textContent = t("workingDirectory");
-    dom.project.title = currentScope();
-    dom.tasksLabel.textContent = t("classicActiveTasks");
-    dom.activeCount.textContent = loaded ? String(model.active) : "—";
-    dom.stageLabel.textContent = t("classicRegister");
-    dom.annotation.textContent = t("classicAnnotation", PREVIEW_SLOTS);
-    dom.svg.setAttribute("aria-label", t("classicSceneLabel"));
-    const shown = CLASSIC_GROUPS.reduce((sum, key) => sum + featured[key].length, 0);
-    dom.footPreview.textContent = t("classicFooterPreview", shown);
-    dom.footStack.textContent = t("classicFooterStack");
-    dom.footScope.textContent = t("classicFooterScope", loaded ? model.active : "—", currentScope() || "—");
-    dom.footScope.title = currentScope();
-    updateReplayButton();
-  }
-
-  function updateReplayButton() {
-    if (!dom.replay) return;
-    dom.replay.textContent = t(intro ? "classicSkip" : "classicReplay");
-    dom.replay.disabled = !intro && (!api.getState().boardLoaded || reducedMotion());
-  }
-
-  function setStatus(text) {
-    if (dom.status && dom.status.textContent !== text) dom.status.textContent = text;
-  }
-
-  function cardById(id) {
-    for (const key of CLASSIC_GROUPS) {
-      const found = model.groups[key].find((card) => card.groupId === id);
-      if (found) return found;
-    }
-    return model.done.find((card) => card.groupId === id) || null;
-  }
-
-  function sceneSignature(state, loaded) {
-    const counts = moduleCounts(state);
-    const parts = [getLocale(), loaded, model.active, model.done.length, ATTENTION_REASONS.map((r) => model.reasons[r]).join()];
-    for (const key of CLASSIC_GROUPS) {
-      parts.push(key, model.groups[key].length);
-      for (const id of featured[key]) {
-        const card = cardById(id);
-        parts.push(id, api.getCardTitle(card), card.board.status, card.waiting ? card.waitingReason || "w" : "");
-      }
-    }
-    for (const key of Object.keys(MODULES)) parts.push(counts[key].text, counts[key].state);
-    return JSON.stringify(parts);
-  }
-
-  // ---- Scene drawing ---------------------------------------------------------------------
-
-  function interactive(g, sceneKey, label, fn) {
-    g.setAttribute("role", "button");
-    g.setAttribute("tabindex", "0");
-    g.setAttribute("aria-label", label);
-    g.setAttribute("aria-haspopup", "dialog");
-    g.dataset.sceneKey = sceneKey;
-    const run = () => {
-      if (intro) skipIntro();
-      fn(g);
-    };
-    g.addEventListener("click", run);
-    g.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        run();
-      }
-    });
-  }
-
-  function drawScene(state, loaded) {
-    const focusKey = dom.svg.contains(document.activeElement) ? document.activeElement.closest("[data-scene-key]")?.dataset.sceneKey : "";
-    hideTip();
-    dom.traces.replaceChildren();
-    dom.modules.replaceChildren();
-    for (const [key, bank] of Object.entries(BANKS)) {
-      el("path", { d: pathD(bank.route), class: "cb-trace", "data-key": key }, dom.traces);
-      const end = bank.route.at(-1);
-      el("circle", { cx: end[0], cy: end[1], r: 4, class: "cb-port", "data-key": key }, dom.traces);
-    }
-    const counts = moduleCounts(state);
-    drawIntake();
-    drawCore(counts.agents);
-    drawMonitor(loaded);
-    drawCollaborators(counts);
-    txt(670, 414, t("classicCpuName"), { "text-anchor": "middle", class: "cb-label-lg" }, dom.modules);
-    txt(670, 437, "", { "text-anchor": "middle", class: "cb-selected", "data-cb-selected": "" }, dom.modules);
-    for (const key of CLASSIC_GROUPS) drawBank(key, loaded);
-    if (focusKey) dom.svg.querySelector(`[data-scene-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
-  }
-
-  function drawIntake() {
-    const g = el("g", { class: "cb-object" }, dom.modules);
-    const [x, y] = [250, 150];
-    box(g, x, y, 86, 64, 16, RAISED, "cb-cap");
-    el("path", { d: "M 28 32 H 58 M 43 17 V 47", class: "cb-plus" }, topFace(g, x, y - 16));
-    txt(280, 230, t("classicIntake"), { "text-anchor": "middle", class: "cb-label-lg" }, g);
-    txt(280, 251, t("classicNewTask"), { "text-anchor": "middle", class: "cb-label-sm" }, g);
-    el("path", { d: "M 223 185 L 205 195 V 322", class: "cb-trace" }, dom.traces);
-    interactive(g, "intake", t("classicIntakeLabel"), (node) => openPanel({ type: "publish" }, node, "intake"));
-  }
-
-  function drawCore(count) {
-    const core = el("g", { class: "cb-object" }, dom.modules);
-    box(core, CPU.x, CPU.y, CPU.w, CPU.d, 10, BASE);
-    const [cx, cy] = CHIP;
-    // Pins lie on the substrate; the raised chip sits above them.
-    for (let i = 0; i < 6; i++) {
-      const u = 13 + i * 15, v = 10 + i * 12;
-      for (const pair of [[[-10, v], [0, v]], [[102, v], [112, v]], [[u, -10], [u, 0]], [[u, 82], [u, 92]]]) {
-        el("path", { d: pathD(pair.map(([x, y]) => point(cx, cy, x, y))), class: "cb-pin" }, core);
-      }
-    }
-    box(core, cx, cy, 102, 82, 22, RAISED, "cb-cap");
-    el("rect", { x: 6, y: 6, width: 90, height: 70, class: "cb-inset" }, topFace(core, cx, cy - 22));
-    const centre = point(cx, cy, 51, 41, 22);
-    faceText(core, centre, "AGENT CPU", "cb-chip-caption", -19);
-    faceText(core, centre, count.text, "cb-chip-count", 1);
-    faceText(core, centre, t("classicCpuCaption"), "cb-chip-sub", 21);
-    for (const [key, [x, y]] of Object.entries(CPU_PORTS)) {
-      el("circle", { cx: x, cy: y, r: 4, class: "cb-port", "data-key": key }, core);
-    }
-    interactive(core, "module:agents", moduleLabel("agents", count), (node) => openModule("agents", node));
-  }
-
-  function lcdNumber(parent, x, y, value) {
-    const digits = ["abcedf", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgecd", "abc", "abcdefg", "abfgcd"];
-    const segments = { a: [4, 2, 18, 2], b: [20, 5, 20, 17], c: [20, 23, 20, 35], d: [4, 38, 18, 38], e: [2, 23, 2, 35], f: [2, 5, 2, 17], g: [4, 20, 18, 20] };
-    const text = value === null ? "--" : pad2(value);
-    // Three or more digits shrink to keep the cell width.
-    const scale = text.length > 2 ? 2 / text.length : 1;
-    const display = el("g", { transform: `translate(${x} ${y}) scale(${scale})`, "aria-hidden": "true" }, parent);
-    [...text].forEach((ch, i) => {
-      for (const [key, [x1, y1, x2, y2]] of Object.entries(segments)) {
-        const on = ch === "-" ? key === "g" : digits[Number(ch)].includes(key);
-        el("line", { x1: x1 + i * 28, y1, x2: x2 + i * 28, y2, class: on ? "cb-seg is-on" : "cb-seg" }, display);
-      }
-    });
-  }
-
-  function drawMonitor(loaded) {
-    const panel = el("g", { role: "group", "aria-label": "TASK MONITOR" }, dom.modules);
-    el("path", { d: "M 427 108 H 851 V 219 H 427 Z", class: "cb-plate-back" }, panel);
-    el("rect", { x: 420, y: 100, width: 424, height: 112, class: "cb-plate" }, panel);
-    el("rect", { x: 430, y: 123, width: 404, height: 79, class: "cb-lcd" }, panel);
-    txt(434, 115, "TASK MONITOR", { class: "cb-small" }, panel);
-    txt(830, 115, t("classicMonitorTotal", loaded ? model.active : "--"), { "text-anchor": "end", class: "cb-small" }, panel);
-    // Three active banks, then the finished count behind a divider; done tasks are not active.
-    const cells = [
-      ...CLASSIC_GROUPS.map((key) => ({ key, caption: t(GROUP_LABEL[key]), count: model.groups[key].length, open: (node) => openGroup(key, node, "", `lcd:${key}`) })),
-      { key: "done", caption: t("classicDone"), count: model.done.length, open: (node) => openPanel({ type: "finished", query: "" }, node, "lcd:done") },
-    ];
-    cells.forEach(({ key, caption, count, open }, i) => {
-      const g = el("g", { class: `cb-object cb-lcd-readout${key === "done" ? " is-done" : ""}`, "data-key": key }, panel);
-      const x = 437 + i * 100;
-      el("rect", { x, y: 129, width: 92, height: 68, class: "cb-lcd-cell" }, g);
-      txt(x + 9, 141, caption, { class: "cb-lcd-caption" }, g);
-      lcdNumber(g, x + 16, 150, loaded ? count : null);
-      interactive(g, `lcd:${key}`, t("classicLcdLabel", caption, loaded ? count : "—"), open);
-    });
-    el("path", { d: "M 733 131 V 195", class: "cb-lcd-divider" }, panel);
-    el("path", { d: "M 632 219 V 281", class: "cb-trace is-faint" }, dom.traces);
-
-    const reasons = el("g", { role: "group", "aria-label": t("classicReasonsTitle") }, dom.modules);
-    el("rect", { x: 190, y: 546, width: 286, height: 102, class: "cb-plate-back" }, reasons);
-    el("rect", { x: 184, y: 540, width: 286, height: 102, class: "cb-plate" }, reasons);
-    txt(198, 560, t("classicReasonsTitle"), { class: "cb-small" }, reasons);
-    ATTENTION_REASONS.forEach((reason, i) => {
-      const g = el("g", { class: "cb-object cb-reason", "data-reason": reason }, reasons);
-      const x = 198 + i * 87;
-      el("rect", { x, y: 572, width: 77, height: 55, class: "cb-reason-cell" }, g);
-      el("path", { d: `M ${x + 1} 573 V 626`, class: `cb-reason-mark is-${reason}` }, g);
-      const count = model.reasons[reason];
-      // Short captions: the cells are narrow; the dialog and aria-label use the full wording.
-      txt(x + 10, 592, t({ decision: "classicCellDecision", review: "classicCellReview", failed: "classicCellFailed" }[reason]), { class: "cb-small" }, g);
-      txt(x + 10, 617, loaded ? pad2(count) : "--", { class: "cb-reason-value" }, g);
-      interactive(g, `reason:${reason}`, t("classicLcdLabel", t(REASON_LABEL[reason]), loaded ? count : "—"),
-        (node) => openGroup("attention", node, reason, `reason:${reason}`));
-    });
-  }
-
-  function drawCollaborators(counts) {
-    el("path", { d: "M 575 360 L 545 385 V 490 H 835 M 575 490 V 532 M 705 490 V 532 M 835 490 V 532", class: "cb-trace is-dashed" }, dom.traces);
-    for (const [key, x] of [["resources", 547], ["rules", 677], ["mcp", 807]]) {
-      const y = 562;
-      const g = el("g", { class: "cb-object" }, dom.modules);
-      let height = 25;
-      let centre = point(x, y, 38, 25, height);
-      if (key === "resources") {
-        // Three shallow trays form a shared resource archive.
-        for (let i = 0; i < 3; i++) box(g, x, y - i * 9, 76, 50, 7, RAISED, i === 2 ? "cb-cap" : "");
-      } else if (key === "rules") {
-        height = 18;
-        box(g, x, y, 76, 50, height, RAISED, "cb-cap");
-        const face = topFace(g, x, y - height);
-        el("rect", { x: 7, y: 8, width: 22, height: 34, class: "cb-doc" }, face);
-        el("path", { d: "M 11 16 H 25 M 11 23 H 25 M 11 30 H 21", class: "cb-doc-lines" }, face);
-        centre = point(x, y, 53, 25, height);
-      } else {
-        box(g, x, y, 76, 50, height, RAISED, "cb-cap");
-        // Interface sockets on the front face.
-        const [fx, fy] = point(x, y, 0, 50, 0);
-        const front = el("g", { transform: `matrix(1 ${PROJ.c} 0 1 ${fx} ${fy})` }, g);
-        for (let i = 0; i < 3; i++) el("rect", { x: 9 + i * 22, y: -19, width: 15, height: 10, class: "cb-doc" }, front);
-      }
-      const count = counts[key];
-      faceText(g, centre, count.text, "cb-module-count");
-      const caption = key === "mcp" ? "MCP" : t(MODULES[key].name);
-      txt(x + 28, y + 70, caption, { "text-anchor": "middle", class: "cb-small" }, g);
-      if (count.state !== "ok") {
-        txt(x + 28, y + 84, t(count.state === "stale" ? "classicModuleStale" : count.state === "error" ? "classicModuleFailed" : "classicLoading"),
-          { "text-anchor": "middle", class: `cb-small is-${count.state}` }, g);
-      }
-      interactive(g, `module:${key}`, moduleLabel(key, count), (node) => openModule(key, node));
-    }
-  }
-
-  function moduleLabel(key, count) {
-    const name = key === "mcp" ? "MCP" : t(MODULES[key].name);
-    return count.value === null ? t("classicModuleUnknown", name) : t("classicModuleLabel", name, count.value);
-  }
-
-  function drawBank(key, loaded) {
-    const bank = BANKS[key];
-    const group = el("g", { "data-bank": key }, dom.modules);
-    const all = model.groups[key];
-    box(group, bank.x, bank.y, 230, 82, 10, BASE);
-    for (let i = 0; i < 3; i++) {
-      const [x, y] = slotPos(bank, i);
-      const corners = [[0, 0], [58, 0], [58, 55], [0, 55]].map(([u, v]) => point(x, y, u, v));
-      el("polygon", { points: pts(corners), class: "cb-socket" }, group);
-      el("polyline", { points: pts([corners[3], corners[0], corners[1]]), class: "cb-socket-lip" }, group);
-    }
-    featured[key].forEach((id, i) => {
-      const card = cardById(id);
-      if (!card) return;
-      const [x, y] = slotPos(bank, i);
-      const reason = attentionReason(card);
-      const g = el("g", { class: `cb-object cb-task${reason ? ` is-${reason}` : ""}`, "data-slot": `${key}:${i}`, "data-group-id": id }, group);
-      box(g, x + 4, y + 3, 50, 46, 26, RAISED, "cb-cap");
-      el("path", { d: "M 6 6 H 15 M 35 40 h 10", class: "cb-task-mark" }, topFace(g, x + 4, y + 3 - 26));
-      faceText(g, point(x + 4, y + 3, 25, 23, 26), shortId(card), "cb-task-id");
-      const title = `${api.getCardNumber(card)} · ${api.getCardTitle(card)}`;
-      interactive(g, `task:${id}`, `${title}${reason ? ` · ${reasonText(card)}` : ""}`, (node) => openTask(card, node));
-      g.addEventListener("mouseenter", () => showTip(g, title));
-      g.addEventListener("mouseleave", hideTip);
-      g.addEventListener("focus", () => showTip(g, title));
-      g.addEventListener("blur", hideTip);
-      if (isHidden(`${key}:${i}`, id)) g.style.visibility = "hidden";
-    });
-    const hidden = Math.max(0, all.length - featured[key].length);
-    if (hidden) {
-      const [x, y] = slotPos(bank, 2);
-      const g = el("g", { class: "cb-object cb-stack", "data-slot": `${key}:stack` }, group);
-      for (let z = 0; z < 3; z++) box(g, x + 4, y + 3 - z * 7, 50, 46, 5, RAISED, z === 2 ? "cb-cap" : "");
-      faceText(g, point(x + 4, y + 3 - 14, 25, 23, 5), `+${hidden}`, "cb-stack-count");
-      interactive(g, `stack:${key}`, t("classicStackLabel", t(GROUP_LABEL[key]), hidden, all.length), (node) => openGroup(key, node, "", `stack:${key}`));
-      if (isHidden(`${key}:stack`)) g.style.visibility = "hidden";
-    }
-    const lx = bank.x + 98, ly = bank.y + 120;
-    txt(lx, ly, `R${bank.index}   ${t(GROUP_LABEL[key])}`, { "text-anchor": "middle", class: "cb-label-lg" }, group);
-    txt(lx, ly + 23, !loaded ? "—" : all.length ? t("classicBankCount", all.length, featured[key].length) : t("classicBankEmpty"),
-      { "text-anchor": "middle", class: "cb-label-sm" }, group);
-  }
-
-  function isHidden(slot, id) {
-    if (intro && !slot.startsWith("queued") && !intro.revealed.has(slot)) return true;
-    return Boolean(id && flying.has(id));
-  }
-
-  function reveal(slot) {
-    const node = dom.svg?.querySelector(`[data-slot="${slot}"]`);
-    if (node && !(node.dataset.groupId && flying.has(node.dataset.groupId))) node.style.visibility = "";
+    dom.project.title=currentScope()||t("workingDirectory");
   }
 
   function reasonText(card) {
@@ -568,151 +187,6 @@ export function createClassicBoard(api) {
     if (reason === "decision") return api.getWaitingBadgeInfo(card).text;
     return reason ? t(REASON_LABEL[reason]) : "";
   }
-
-  function applySelection() {
-    for (const node of dom.svg.querySelectorAll(".cb-trace[data-key], .cb-port[data-key]")) {
-      node.classList.toggle("is-active", node.dataset.key === selected);
-    }
-    for (const node of dom.svg.querySelectorAll(".cb-lcd-readout")) {
-      node.classList.toggle("is-selected", node.dataset.key === selected);
-    }
-    const label = dom.svg.querySelector("[data-cb-selected]");
-    if (label) label.textContent = t("classicSelected", t(GROUP_LABEL[selected]));
-    if (!intro && api.getState().boardLoaded) setStatus(t("classicStatusSelected", t(GROUP_LABEL[selected])));
-  }
-
-  function select(key, byUser = true) {
-    if (!CLASSIC_GROUPS.includes(key)) return;
-    selected = key;
-    if (byUser) selectedByUser = true;
-    if (dom.svg) applySelection();
-  }
-
-  function showTip(node, text) {
-    if (intro || api.getOverlay()) return;
-    const rect = node.getBoundingClientRect();
-    dom.tooltip.textContent = text;
-    dom.tooltip.hidden = false;
-    dom.tooltip.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - 340))}px`;
-    dom.tooltip.style.top = `${rect.bottom + 10}px`;
-    tooltipFor = node;
-  }
-
-  function hideTip() {
-    if (dom.tooltip) dom.tooltip.hidden = true;
-    tooltipFor = null;
-  }
-
-  // ---- Animation -------------------------------------------------------------------------
-
-  function makeActor(text) {
-    const actor = el("g", { class: "cb-actor" }, dom.flight);
-    box(actor, 0, 0, 50, 46, 26, RAISED, "cb-cap");
-    faceText(actor, point(0, 0, 25, 23, 26), text, "cb-task-id");
-    return actor;
-  }
-
-  function fly(actor, points, duration) {
-    const lengths = points.map((p, i) => (i ? Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) : 0));
-    const total = lengths.reduce((a, b) => a + b, 0) || 1;
-    let walked = 0;
-    return actor.animate(points.map((p, i) => {
-      walked += lengths[i];
-      return { transform: `translate(${p[0]}px, ${p[1]}px)`, offset: walked / total };
-    }), { duration: reducedMotion() ? 0 : duration, easing: "linear", fill: "forwards" });
-  }
-
-  async function playIntro() {
-    if (intro || !active || !api.getState().boardLoaded || reducedMotion()) {
-      updateReplayButton();
-      return;
-    }
-    const run = { revealed: new Set(), skip: false, anims: new Set() };
-    intro = run;
-    hideTip();
-    for (const node of dom.svg.querySelectorAll('[data-slot]:not([data-slot^="queued"])')) node.style.visibility = "hidden";
-    updateReplayButton();
-    for (const key of ["running", "attention"]) {
-      if (intro !== run) return;
-      select(key, false);
-      setStatus(t("classicStatusIntro", t(GROUP_LABEL[key])));
-      for (let i = 0; i < PREVIEW_SLOTS; i++) {
-        const card = cardById(featured[key][i]);
-        if (!card) continue;
-        const actor = makeActor(shortId(card));
-        for (const [points, duration] of [[[...CPU_OUT, BANKS[key].route[0]], 220], [[...BANKS[key].route, landing(BANKS[key], i)], 320]]) {
-          const anim = fly(actor, points, run.skip ? 0 : duration);
-          run.anims.add(anim);
-          try {
-            await anim.finished;
-          } catch {
-            actor.remove();
-            return;
-          }
-          run.anims.delete(anim);
-        }
-        actor.remove();
-        if (intro !== run) return;
-        run.revealed.add(`${key}:${i}`);
-        reveal(`${key}:${i}`);
-      }
-      run.revealed.add(`${key}:stack`);
-      reveal(`${key}:stack`);
-    }
-    if (intro !== run) return;
-    intro = null;
-    selected = selectedByUser ? selected : defaultSelected();
-    applySelection();
-    setStatus(t("classicStatusIntroDone", t(GROUP_LABEL[selected])));
-    updateReplayButton();
-  }
-
-  function skipIntro() {
-    if (!intro) return;
-    intro.skip = true;
-    for (const anim of [...intro.anims]) anim.finish();
-  }
-
-  function positionOf(key, id, slots) {
-    const i = slots[key].indexOf(id);
-    return landing(BANKS[key], i < 0 ? 2 : i);
-  }
-
-  function startMoves(moves) {
-    if (reducedMotion() || moves.length > 4) {
-      const last = moves.at(-1);
-      if (last) setStatus(t("classicStatusMoved", api.getCardNumber(cardById(last.id) || { groupId: last.id }), t(GROUP_LABEL[last.to])));
-      return;
-    }
-    for (const move of moves) {
-      const card = cardById(move.id);
-      if (!card) continue;
-      const previous = flying.get(move.id);
-      // A newer target replaces an older flight; start from where that one was heading.
-      const start = previous ? previous.target : positionOf(move.from, move.id, prevFeatured);
-      previous?.anim.cancel();
-      previous?.actor.remove();
-      const target = positionOf(move.to, move.id, featured);
-      const actor = makeActor(shortId(card));
-      const from = BANKS[move.from].route, to = BANKS[move.to].route;
-      const anim = fly(actor, [start, ...from.slice().reverse(), ...CPU_OUT.slice().reverse(), ...to, target], 760);
-      const flight = { anim, actor, target };
-      flying.set(move.id, flight);
-      const node = dom.svg.querySelector(`[data-group-id="${CSS.escape(move.id)}"]`);
-      if (node) node.style.visibility = "hidden";
-      select(move.to, false);
-      anim.finished.then(() => {
-        if (flying.get(move.id) !== flight) return;
-        flying.delete(move.id);
-        actor.remove();
-        const landed = dom.svg.querySelector(`[data-group-id="${CSS.escape(move.id)}"]`);
-        if (landed && !(intro && !intro.revealed.has(landed.dataset.slot))) landed.style.visibility = "";
-        setStatus(t("classicStatusMoved", api.getCardNumber(card), t(GROUP_LABEL[move.to])));
-      }, () => actor.remove());
-    }
-  }
-
-  // ---- Configuration modules -------------------------------------------------------------
 
   function currentScope() {
     const project = api.getProject();
@@ -797,28 +271,16 @@ export function createClassicBoard(api) {
   // ---- Panels inside the shared board dialog ----------------------------------------------
 
   function openPanel(panel, origin, originKey) {
-    hideTip();
+
     api.openOverlay({ panel, originKey }, origin);
     if (panel.type === "publish") {
       api.getDialog().querySelector(".board-brief-input")?.focus();
     }
   }
 
-  function openGroup(key, origin, reason, originKey) {
-    select(key);
-    openPanel({ type: "group", key, reason, query: "" }, origin, originKey);
-  }
-
   function openModule(key, origin) {
     if (key !== "agents") ensureConfig(true);
     openPanel({ type: "module", key }, origin, `module:${key}`);
-  }
-
-  function openTask(card, origin) {
-    hideTip();
-    const key = model.groups.queued.includes(card) ? "queued" : model.groups.running.includes(card) ? "running" : "attention";
-    select(key);
-    api.openOverlay({ groupId: card.groupId, originGroupId: card.groupId, originKey: `task:${card.groupId}` }, origin);
   }
 
   function panelView(panel) {
@@ -870,7 +332,7 @@ export function createClassicBoard(api) {
         </div></footer>`;
     }
     const finished = panel.type === "finished";
-    const crumb = finished ? t("classicFinishedTitle") : `R${BANKS[panel.key].index} / ${t(GROUP_LABEL[panel.key])}`;
+    const crumb = finished ? t("classicFinishedTitle") : t(GROUP_LABEL[panel.key]);
     const chips = panel.key === "attention"
       ? `<div class="cb-chips" role="group">${["", ...ATTENTION_REASONS].map((reason) =>
         `<button type="button" class="cb-chip" data-classic-ui="reason" data-reason="${reason}"></button>`).join("")}</div>`
@@ -1024,17 +486,9 @@ export function createClassicBoard(api) {
 
   function focusTarget(detail) {
     if (!root || root.hidden) return null;
-    const find = (key) => key && root.querySelector(`[data-scene-key="${CSS.escape(key)}"]`);
-    const preferred = find(detail.focusKey);
-    if (preferred) return preferred;
-    if (detail.origin?.isConnected && root.contains(detail.origin)) return detail.origin;
-    const id = detail.groupId || detail.originGroupId;
-    const fallback = id && find(`task:${id}`);
-    if (fallback) return fallback;
-    const key = id && categoryIndex(model).get(id);
-    return find(detail.originKey) || (key && find(key === "done" ? "lcd:done" : `stack:${key}`)) || find(key ? `lcd:${key}` : "") || dom.stage;
+    if(detail.origin?.isConnected)return detail.origin;
+    return root.querySelector('[data-cb-command="publish"]');
   }
-
   async function closeOverlay(dialog, detail, animate) {
     const target = focusTarget(detail);
     if (animate && target && !reducedMotion() && dialog.open) {
@@ -1062,38 +516,16 @@ export function createClassicBoard(api) {
       dialog.close();
     }
     delete dialog.dataset.classicView;
-    if (target === dom.stage) dom.stage.tabIndex = -1;
+
     target?.focus({ preventScroll: true });
   }
 
   // ---- Publishing --------------------------------------------------------------------------
 
-  function onPublished(ids) {
-    for (const id of ids) pendingPins.add(id);
-    pendingFocusId = ids[0] || "";
-    // Draw first: if the snapshot already arrived, the dialog collapses onto the new block.
+  function onPublished() {
     api.renderBody();
-    setStatus(t("classicStatusPublished", ids.length));
-    const detail = api.getOverlay();
-    if (detail?.panel?.type === "publish") {
-      detail.focusKey = pendingFocusId ? `task:${pendingFocusId}` : "";
-      api.closeOverlay({ animate: true });
-    }
+    if(api.getOverlay()?.panel?.type==="publish")api.closeOverlay();
   }
-
-  // The snapshot may arrive after the publish response; move focus once the block exists,
-  // but only if the user is still where the dialog left them.
-  function focusPublished() {
-    if (api.getOverlay()) return;
-    const node = dom.svg.querySelector(`[data-scene-key="task:${CSS.escape(pendingFocusId)}"]`);
-    if (!node) return;
-    pendingFocusId = "";
-    const current = document.activeElement;
-    if (!current || current === document.body || current.closest?.('[data-scene-key="intake"]')) {
-      node.focus({ preventScroll: true });
-    }
-  }
-
   return {
     render,
     deactivate,
@@ -1107,6 +539,6 @@ export function createClassicBoard(api) {
       if (active) ensureConfig(true);
     },
     // Exposed for browser checks only.
-    debug: () => ({ model, featured, selected, intro: Boolean(intro), flying: [...flying.keys()], scope: config.scope }),
+    debug: () => ({model, focused, scope:config.scope}),
   };
 }

@@ -1,3 +1,4 @@
+import { guardMimo } from "./mimo-job.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -639,7 +640,8 @@ export class AgentRegistry {
 
   async probeHandshake(id: AgentId, cwd = this.baseCwd, timeoutMs = 20_000): Promise<AgentProbeResult> {
     const started = Date.now();
-    const resolved = this.resolveCommand(id);
+    const command = this.resolveCommand(id);
+    const resolved = process.platform === "win32" && id === "mimo" ? guardMimo(command) : command;
     const child = spawn(resolved.command, resolved.args, {
       cwd,
       env: resolved.env ? { ...process.env, ...resolved.env } : process.env,
@@ -660,7 +662,7 @@ export class AgentRegistry {
     child.stderr?.on("data", (chunk: string) => {
       for (const line of chunk.split(/\r?\n/)) {
         if (line.trim()) {
-          stderrTail.push(line);
+          stderrTail.push(line.slice(-4096));
           if (stderrTail.length > 15) stderrTail.shift();
         }
       }

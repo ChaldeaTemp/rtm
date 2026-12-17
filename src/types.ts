@@ -270,6 +270,8 @@ export interface TaskGroup {
   agentModels?: Record<string, string>;
   /** Fixed at creation. Omitted on unrestricted and legacy tasks. */
   modelAllowlist?: Record<string, string[]>;
+  /** Omitted on legacy tasks, [] means lead only. */
+  subAgents?: AgentId[];
   agentEfforts?: Record<string, string>;
   cwd: string;
   /** Other directories the task works in, besides cwd. */

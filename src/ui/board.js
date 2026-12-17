@@ -1,7 +1,11 @@
+import { chooseDelegates, delegateLabel } from "./delegates.js";
 import { chooseTaskModels, modelLimitLabel, modelOptionsForLead } from "./task-models.js";
 import { apiFetch, displayTaskTitle, getLocale, t, th } from "./i18n.js";
 import { createClassicBoard } from "./board-classic.js";
 import { createRoundtableBoard } from "./board-roundtable.js";
+
+import { activity, clock, graph, number, statusLabel, themeIcon, themeTitle, tr } from "./terminal-flow.js";
+import { icon } from "./terminal-icons.js";
 
 let nextDraftId = 1;
 
@@ -122,6 +126,7 @@ function updatePublishButtonLabel() {
   if (!dom.publishBtn) return;
   const count = countNonEmptyBriefs();
   dom.publishBtn.textContent = count > 1 ? t("boardPublishCount", count) : t("boardPublishAction");
+  if (currentSkin()==="modern" && count<=1) dom.publishBtn.textContent=tr("发布 ↵","Publish ↵");
   dom.publishBtn.disabled = BOARD_STATE.submitting;
 }
 
@@ -196,7 +201,7 @@ function renderBriefRows(focusDraftId = null) {
 
     const textarea = row.querySelector(".board-brief-input");
     if (textarea) {
-      const placeholder = t("boardPublishPlaceholder");
+      const placeholder = currentSkin() === "modern" ? tr("输入新任务…", "New task…") : t("boardPublishPlaceholder");
       if (textarea.placeholder !== placeholder) textarea.placeholder = placeholder;
       textarea.setAttribute("aria-label", canRemove ? t("boardBriefNumber", idx + 1) : t("boardBriefLabel"));
       if (document.activeElement !== textarea && textarea.value !== draft.text) {
@@ -258,6 +263,7 @@ function renderLeadAgentPicker() {
     btn.addEventListener("click", () => {
       BOARD_STATE.leadAgent = agentId;
       BOARD_STATE.leadTouched = true;
+      if (currentSkin() === "modern") dom.termLead.textContent = label + " ▾";
       renderLeadAgentPicker();
     });
     dom.leadChips.appendChild(btn);
@@ -322,6 +328,7 @@ async function handlePublish() {
   try {
     const selection = modelOptionsForLead(BOARD_STATE.models, leadAgent);
     const items = nonEmptyBriefs.map((brief) => ({
+      subAgents: BOARD_STATE.subAgents || [],
       ...selection,
       brief,
       cwd: cwd || undefined,
@@ -341,6 +348,7 @@ async function handlePublish() {
     }
 
     BOARD_STATE.models = undefined;
+    BOARD_STATE.subAgents = [];
     // Reset drafts on success while preserving chosen cwd and leadAgent
     BOARD_STATE.drafts = [{ id: nextDraftId++, text: "" }];
     BOARD_STATE.common = "";
@@ -643,16 +651,30 @@ function createSimpleCard(card, key, pick) {
   button.className = `board-simple-card is-${key}`;
   button.dataset.boardTask = card.groupId;
   button.setAttribute("aria-label", title);
-  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-pressed", String(selectedTask === card.groupId));
+  button.title = title + " · " + cardHint(card, key) + " · " + card.groupId;
   button.innerHTML = `
+    <span class="term-agent">${escapeHtml(getApp().agentName(card.leadAgent))}</span>
     <span class="board-simple-card-meta">
       <span title="${escapeHtml(card.cwd)}">${escapeHtml(getProjectLabel(card.cwd))}</span>
-      <span class="board-simple-number" title="${escapeHtml(card.groupId)}">${escapeHtml(getCardNumber(card))}</span>
+      <span class="board-simple-number" title="${escapeHtml(card.groupId)}">${escapeHtml(number(card.groupId))}</span>
     </span>
     <span class="board-simple-card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
     <span class="board-simple-card-hint">${escapeHtml(cardHint(card, key))}</span>
   `;
-  button.addEventListener("click", () => pick(card.groupId, button));
+  button.addEventListener("click", () => {
+    if (selectedTask === card.groupId) pick(card.groupId, button);
+    else {
+      selectedTask = card.groupId;
+      renderColumns();
+    }
+  });
+  button.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      openInWorkbench(card, card.waiting ? getWaitingReason(card) : undefined);
+    }
+  });
   return button;
 }
 
@@ -984,7 +1006,7 @@ function renderTopbar() {
   const activeRunningCount = cards.filter((c) => c?.board?.status === "running" && !c?.waiting).length;
   const maxParallel = Number(state.settings?.boardParallel) || 2;
 
-  if (dom.titleEl) dom.titleEl.textContent = t("taskBoard");
+  if (dom.titleEl) dom.titleEl.textContent = currentSkin()==="classic" ? "RoundTable Meeting" : t("taskBoard");
   if (dom.slotsPill) {
     dom.slotsPill.textContent = t("boardRunningSlots", activeRunningCount, maxParallel);
     dom.slotsPill.classList.toggle("is-active", activeRunningCount > 0);
@@ -1027,6 +1049,8 @@ function renderPublisherStaticLabels() {
   }
   if (dom.moreSummary) dom.moreSummary.textContent = t("boardMoreOptions");
   if (dom.leadLabel) dom.leadLabel.textContent = t("lead");
+  if(BOARD_STATE.models) BOARD_STATE.subAgents=(BOARD_STATE.subAgents||[]).filter(a=>BOARD_STATE.models.modelAllowlist[a]?.length);
+  dom.peers.textContent=delegateLabel(BOARD_STATE.subAgents || []);
   dom.taskModels.textContent = modelLimitLabel(BOARD_STATE.models?.modelAllowlist);
   dom.taskModels.classList.toggle("is-limited", Boolean(BOARD_STATE.models));
   dom.taskModels.disabled = BOARD_STATE.submitting;
@@ -1037,10 +1061,65 @@ function renderPublisherStaticLabels() {
   }
   dom.publishPath.textContent = BOARD_STATE.cwd || t("defaultWorkingDirectoryOptional");
   dom.publishPath.title = BOARD_STATE.cwd;
+  if (currentSkin()==="modern" && BOARD_STATE.cwd) dom.publishPath.textContent = getProjectLabel(BOARD_STATE.cwd);
   dom.publishOptions.textContent = BOARD_STATE.models ? modelLimitLabel(BOARD_STATE.models.modelAllowlist) : t("boardBatchOptions");
   dom.publishOptions.setAttribute("aria-expanded", String(dom.moreDetails.open));
   updatePublishButtonLabel();
   updateErrorBanner();
+}
+
+let selectedTask = "";
+function renderTerminalBoard(cards) {
+  const app = getApp();
+  const card = cards.find(c => c.groupId === selectedTask) || cards.find(c => getColumnKey(c) === "running") || cards[0];
+  selectedTask = card?.groupId || "";
+  dom.titleEl.textContent = "RTM  /  " + getProjectLabel(card?.cwd || BOARD_STATE.cwd);
+  dom.titleEl.title = card?.cwd || BOARD_STATE.cwd;
+  if (!dom.screen.hidden && card && getHubState().groupsWithMessages.has(selectedTask)) app.ensureGroupMessages(selectedTask);
+  dom.termList.textContent = tr("任务列表","Tasks")+" ("+cards.length+")";
+  dom.termFilters.title = t("boardSearchTasks");
+  dom.termFilters.setAttribute("aria-pressed",String(!!(BOARD_STATE.search || BOARD_STATE.project)));
+  dom.termFilters.innerHTML = icon("filter");
+  dom.termTheme.title = themeTitle();
+  dom.termTheme.innerHTML = themeIcon();
+  dom.termLead.textContent = app.agentName(BOARD_STATE.leadAgent) + " ▾";
+  dom.termLead.title = t("lead");
+  dom.termLead.disabled = BOARD_STATE.submitting;
+  dom.termFoot.innerHTML = `<kbd>Tab</kbd> ${tr("切换焦点","Next")}　<kbd>↵</kbd> ${tr("打开会话","Open chat")}<span>${escapeHtml(getProjectLabel(card?.cwd || BOARD_STATE.cwd))} · ${cards.length} ${t("tasks")}</span>`;
+  dom.termHeading.textContent = tr("任务流转","Task flow");
+  dom.termOpen.disabled = !card;
+  dom.termOpen.title = t("openWorkbench");
+  dom.termOpen.onclick = () => card && openInWorkbench(card, card.waiting ? getWaitingReason(card) : undefined);
+  dom.termDetail.disabled = !card;
+  dom.termDetail.title = tr("任务详情与操作","Details and actions");
+  dom.termDetail.onclick = () => card && openBoardOverlay({ groupId:card.groupId, originGroupId:card.groupId }, dom.termDetail);
+  renderActivity();
+}
+
+function renderActivity() {
+  if (currentSkin()==="classic" && dom.screen && !dom.screen.hidden) {scenes.classic.render();return}
+  if (!dom.termView || dom.screen.hidden || !dom.screen.classList.contains("board-simple")) return;
+  const card = getBoardCards().find(c => c.groupId === selectedTask);
+  if (!card) {
+    dom.termView.textContent = getBoardCards().length ? t("boardNoFilterMatches") : tr("从下方发布第一个任务。","Publish a task below to get started.");
+    return;
+  }
+  const {rows,log} = activity(card);
+  const name = getCardTitle(card);
+  const status = getColumnKey(card);
+  const entries = log.map(({at,row,text})=>`<li><time>${clock(at)}</time><b data-lane="${row.index ? 1+(row.index-1)%2 : 0}">${escapeHtml(row.name)}</b><span>${escapeHtml(text.slice(0,300))}</span></li>`).join("");
+  const html = `<h2><span>${escapeHtml(number(card.groupId))}　${escapeHtml(name)}</span><small class="is-${status}">${escapeHtml(statusLabel(status))}</small></h2>
+    <div class="term-graph-scroll"><div></div></div>
+    <h3>${tr("运行日志","Run log")}</h3><ol>${entries}</ol>`;
+  const key = JSON.stringify([html,rows.map(r=>[r.name,r.status,r.text.slice(0,150),r.parent?.index]),document.body.classList.contains("dark")]);
+  if (dom.termView.firstElementChild && dom.flowKey === key) return;
+  dom.flowKey = key;
+  const old = dom.termView.querySelector("ol");
+  const offset = old && old.scrollHeight-old.scrollTop-old.clientHeight > 10 ? old.scrollTop : Infinity;
+  dom.termView.innerHTML = html;
+  graph(dom.termView.querySelector(".term-graph-scroll > div"), rows);
+  const list = dom.termView.querySelector("ol");
+  list.scrollTop = Math.min(offset,list.scrollHeight);
 }
 
 function renderColumns() {
@@ -1054,7 +1133,10 @@ function renderColumns() {
   const simple = dom.screen.classList.contains("board-simple");
   const allCards = getBoardCards();
   const cards = simple ? filteredBoardCards(allCards) : allCards;
-  if (simple) renderSimpleFilters(allCards, cards);
+  if (simple) {
+    renderSimpleFilters(allCards, cards);
+    renderTerminalBoard(cards);
+  }
 
   const buckets = {
     queued: [],
@@ -1234,6 +1316,29 @@ function mountBoardScreen() {
     <dialog class="board-overlay" aria-labelledby="boardOverlayTitle"></dialog>
   `;
 
+  const add = (parent, tag, cls, html = "") => {
+    const el = document.createElement(tag);
+    el.className = "board-simple-only "+cls;
+    el.innerHTML = html;
+    screen.querySelector(parent).append(el);
+    return el;
+  };
+  dom.termTheme = add(".board-topbar-right", "button", "term-btn");
+  dom.termTheme.onclick = () => getApp().els.themeToggleBtn.click();
+  add(".board-topbar-left","span","term-logo",icon("terminal"));
+  dom.termList = add(".board-main","h3","term-list-title");
+  dom.termFilters = add(".board-main","button","term-btn term-filter");
+  dom.termFilters.onclick = () => {
+    if (screen.classList.toggle("term-filtering")) dom.searchInput.focus();
+  };
+  dom.termHeading = add(".board-main","h3","term-activity-title");
+  dom.termDetail = add(".board-main","button","term-btn term-details",icon("dots"));
+  dom.termOpen = add(".board-main","button","term-btn term-open",icon("arrow-up-right"));
+  dom.termView = add(".board-main","section","term-activity");
+  dom.termFoot = add(".board-main","footer","term-foot");
+  dom.termLead = add(".board-publisher-bar","button","term-btn term-lead");
+  dom.termLead.onclick = () => dom.publishOptions.click();
+
   dom.titleEl = screen.querySelector("#boardTitleText");
   dom.slotsPill = screen.querySelector("#boardSlotsPill");
   dom.memPill = screen.querySelector("#boardMemPill");
@@ -1257,6 +1362,14 @@ function mountBoardScreen() {
   dom.leadLabel = screen.querySelector("#boardLeadLabel");
   dom.leadChips = screen.querySelector("#boardLeadChips");
   dom.taskModels = screen.querySelector("#boardTaskModels");
+  dom.peers=document.createElement("button");
+  dom.peers.type="button";dom.peers.className="alma-btn alma-btn-outline alma-btn-sm";
+  dom.peers.id="boardPeers";
+  dom.taskModels.before(dom.peers);
+  dom.peers.onclick=()=>chooseDelegates(BOARD_STATE.leadAgent,BOARD_STATE.models?.modelAllowlist,BOARD_STATE.subAgents||[],ids=>{
+    BOARD_STATE.subAgents=ids;
+    renderPublisherStaticLabels();
+  });
   dom.taskModels.onclick = () => {
     chooseTaskModels(BOARD_STATE.leadAgent || resolveDefaultLead(getHubState()), BOARD_STATE.models, (options) => {
       BOARD_STATE.models = options;
@@ -1279,6 +1392,7 @@ function mountBoardScreen() {
     getApp().openSettings?.("general");
   });
   dom.workbenchBtn?.addEventListener("click", () => {
+    if (currentSkin() === "modern" && selectedTask) getApp().selectGroup(selectedTask);
     getApp().setScreenMode?.("workbench");
   });
   dom.addBriefBtn?.addEventListener("click", () => {
@@ -1350,6 +1464,7 @@ export function renderBoard() {
   if (!mountBoardScreen()) return;
   const skin = currentSkin();
   const simple = skin === "modern";
+  if (!simple) dom.screen.classList.remove("term-filtering");
   if (dom.overlay.open && BOARD_STATE.overlay && (dom.screen.hidden || BOARD_STATE.overlay.skin !== skin)) closeBoardOverlay();
   dom.screen.classList.toggle("board-simple", simple);
   dom.screen.classList.toggle("board-classic", skin === "classic");
@@ -1401,6 +1516,7 @@ scenes.roundtable = createRoundtableBoard(sceneApi);
 
 window.HUB_BOARD = {
   render: renderBoard,
+  renderActivity,
   resume: (card) => handleCardAction(card, "resume"),
   onProgress(groupId) {
     if (BOARD_STATE.overlay?.groupId === groupId) renderBoardOverlay();
