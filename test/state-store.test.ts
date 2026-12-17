@@ -66,6 +66,23 @@ test("messages are saved per task and the index stays free of them", () => {
   assert.deepEqual(loaded?.messages.map((m) => m.text), ["one", "two"]);
 });
 
+test("shutdown drains pending writes and ignores later session teardown events", async () => {
+  const { file, warnings, open, put } = setup();
+  const groups = ["g1"];
+  const store = open(groups);
+  put(store, message("before"));
+  const writing = store.flushAsync();
+  put(store, message("final"));
+  await store.finish();
+  await writing;
+  groups.splice(0);
+  store.schedule();
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).groups.length, 1);
+  assert.deepEqual(open().load()?.messages.map(m => m.text), ["before", "final"]);
+  assert.deepEqual(warnings, []);
+});
+
 test("a later write of the same message wins, and deletions stick", () => {
   const { open, put, messages } = setup();
   const store = open();

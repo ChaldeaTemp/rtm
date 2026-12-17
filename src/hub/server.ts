@@ -16,7 +16,6 @@ import {
   type BoardCard,
   type BoardDeliverable,
   type BoardStatus,
-  type BoardWaitingReason,
   type ChatImageAttachment,
   type ChatMessagePart,
   type ChatMessageRecord,
@@ -44,6 +43,9 @@ import { openInteractiveWindow } from "../ui/launcher.js";
 import { AcpPool, buildSessionKey, type WarmSessionOptions } from "./acp-pool.js";
 import { AgentRegistry } from "./agent-registry.js";
 import { AgentQuotaReader } from "./agent-quota.js";
+import { BoardScheduler, boardWaiting } from "./board-scheduler.js";
+import { DEFAULT_IDLE_SUB_MINUTES, clampIdleSubMinutes, idleSessions, sessionWaits } from "./session-idle.js";
+import { checkModelCommand, resolveTaskModel, type ModelAllowlist } from "./task-models.js";
 import { ThreadLedger } from "./ledger.js";
 import { MemoryMonitor, type MemoryStatus } from "./memory.js";
 import { WorkflowTemplateStore } from "./workflow-templates.js";
@@ -63,7 +65,6 @@ import {
   clampBoardParallel,
   clampIdleLeadMinutes,
   missingDeliverables,
-  pickToStart,
   readLegacyBoardDispatch,
   resolveDeliverableFile,
 } from "./task-board.js";
@@ -92,6 +93,7 @@ import {
   ChatFileInputSchema,
   ChatBodySchema,
   CreateGroupBodySchema,
+  ModelAllowlistSchema,
   UpdateGroupBodySchema,
   GroupModelBodySchema,
   DeleteGroupBodySchema,
@@ -148,16 +150,9 @@ const TRANSIENT_EVENT_TYPES = new Set(["agent_chunk", "tool_event", "snapshot", 
 const TITLE_SESSION_SUFFIX = "__title";
 
 const DEFAULT_WORKFLOW_PARALLEL = 3;
-const DEFAULT_IDLE_SUB_MINUTES = 15;
-/** Under memory pressure an idle sub-session is released after this long, whatever the setting. */
-const PRESSURE_IDLE_MS = 60_000;
-/** Under memory pressure an idle lead session is released after this long, whatever the setting. */
-const PRESSURE_IDLE_LEAD_MS = 10 * 60_000;
-
-function clampIdleSubMinutes(value: unknown): number {
-  const n = Math.floor(Number(value));
-  if (!Number.isFinite(n) || n < 0) return DEFAULT_IDLE_SUB_MINUTES;
-  return Math.min(n, 240);
+function subPrompt(start: "new" | "restored" | "live", recap: string, context: string, text: string) {
+  const prefix = (start === "new" ? recap : "") + context;
+  return { prompt: prefix + text, handoffTokens: prefix ? estimateTokens(prefix) : 0 };
 }
 
 function clampWorkflowParallel(value: unknown): number {
@@ -381,6 +376,7 @@ export class AgentHubServer {
   private readonly settings: HubSettings = loadHubSettings();
   private readonly lastCostBySession = new Map<string, number>();
   private stateStore?: HubStateStore;
+  private stopping = false;
   private progressByGroup = new Map<string, TaskProgress>();
   private readonly memory = new MemoryMonitor((status) => {
     this.broadcast({ type: "memory_status", memory: status, timestamp: Date.now() });
@@ -388,11 +384,9 @@ export class AgentHubServer {
       this.sweepIdleSubSessions();
       this.sweepIdleLeadSessions();
     }
-    if (status.level === "ok") this.pumpBoard();
+    if (status.level === "ok") this.boardScheduler.pump();
   });
   private idleSweepTimer?: ReturnType<typeof setInterval>;
-  private pumpingBoard = false;
-  private pumpPending = false;
   private permissionGroupByRequestId = new Map<string, string>();
   private readonly workflowTemplates = new WorkflowTemplateStore(WORKFLOW_TEMPLATES_FILE);
   readonly mcpServers = new McpServerManager(MCP_SERVERS_FILE);
@@ -410,6 +404,8 @@ export class AgentHubServer {
    * piece of work, so the task stays open and ends with the turn that carries the guidance.
    */
   private readonly steeredTasks = new Map<string, TaskRecord>();
+  /** The adapter can be idle while a dispatched turn is still collecting workspace changes. */
+  private readonly dispatchSettlements = new Map<string, Promise<void>>();
   /** Things the lead of a task should hear about, kept until it is free to take a turn. */
   private readonly leadInbox = new Map<string, LeadNotice[]>();
   /** Tasks whose caller is waiting for the result itself (peer_ask) or already fetched it. */
@@ -468,6 +464,7 @@ export class AgentHubServer {
     clearResults: (groupId) => this.taskContext.clearResults(groupId),
     cancel: (sessionKey) => void this.pool.cancelSession(sessionKey),
     isKnownAgent: (agent) => this.registry.isEnabledAgent(agent),
+    validateModel: (id, agent, model) => resolveTaskModel(this.groups.get(id)?.modelAllowlist, agent, model),
     onChange: (workflow) =>
       this.broadcast({ type: "workflow_updated", workflow, timestamp: Date.now() }),
   });
@@ -475,6 +472,14 @@ export class AgentHubServer {
   private readonly launchLead?: AgentId;
   readonly resources: SharedResourceManager;
   private groups = new Map<string, TaskGroup>();
+  private readonly boardScheduler = new BoardScheduler({
+    groups: this.groups,
+    underPressure: () => this.stopping || this.memory.get().level !== "ok",
+    parallel: () => this.settings.boardParallel,
+    waits: () => this.sessionWaits(),
+    changed: (group) => this.boardChanged(group),
+    dispatch: (groupId, prompt, rejectNote) => this.runLeadChat({ groupId, prompt, boardDispatch: { rejectNote } }),
+  });
   private ledgers = new Map<string, ThreadLedger>();
   private defaultGroupId = "grp-default";
   private groupCounter = 1;
@@ -532,6 +537,7 @@ export class AgentHubServer {
     this.pool.setResourceManager(this.resources);
     this.pool.setAgentRegistry(this.registry);
     this.pool.setElicitationHandler((params) => this.handleElicitationRequest(params));
+    this.pool.setModelAllowlistResolver((id) => this.groups.get(id)?.modelAllowlist);
     this.pool.setExtraDirsResolver((groupId) => this.groups.get(groupId)?.extraDirs ?? []);
     this.pool.setSharedMcpResolver((input) => this.mcpServers.forSession(input));
     this.launchLead = options.defaultLead;
@@ -720,85 +726,40 @@ export class AgentHubServer {
     return this.memory.get();
   }
 
-  /**
-   * Releases the agent processes of sub-sessions nobody has used for a while. Each one holds a
-   * few hundred MB whether or not it is doing anything. The session stays in the list as
-   * asleep; the next message starts it again and gives it back what was said in it.
-   * Lead sessions are handled separately by sweepIdleLeadSessions under their own setting.
-   */
-  sweepIdleSubSessions(now = Date.now()): string[] {
-    const underPressure = this.memory.get().level !== "ok";
-    const minutes = clampIdleSubMinutes(this.settings.idleSubSessionMinutes);
-    if (!underPressure && minutes === 0) return [];
-    const idleMs = underPressure ? Math.min(PRESSURE_IDLE_MS, minutes > 0 ? minutes * 60_000 : PRESSURE_IDLE_MS) : minutes * 60_000;
-    const waiting = new Set(this.pool.getPendingPermissions().map((p) => p.sessionKey));
-    const released: string[] = [];
-    for (const session of this.pool.listSessions()) {
-      if (session.role !== "sub" || session.status !== "idle") continue;
-      if (now - session.updatedAt < idleMs) continue;
-      if (waiting.has(session.sessionKey) || this.activeAssistantBySession.has(session.sessionKey)) continue;
-      const asleep: SessionRecord = { ...session, status: "closed", closedReason: "idle", pid: undefined, updatedAt: now };
-      this.archivedSessions.set(session.sessionKey, asleep);
-      released.push(session.sessionKey);
-      void this.pool.closeSession(session.sessionKey).then(() => {
-        // The pool's own close event does not carry the reason.
-        this.broadcast({ type: "session_updated", session: { ...asleep }, timestamp: Date.now() });
-      });
-    }
-    return released;
+  private sessionWaits() {
+    return sessionWaits(
+      [...this.pendingQuestions.values()].map(({ info }) => info),
+      this.pool.getPendingPermissions(),
+      (key, requestId) => this.pool.getSession(key)?.groupId ??
+        this.permissionGroupByRequestId.get(requestId) ?? this.findGroupIdForSessionKey(key),
+    );
   }
 
-  /**
-   * Releases idle lead sessions once they exceed `idleLeadMinutes` (0 = never, unless memory is
-   * under pressure, which uses a fixed 10-minute threshold). Leads waiting on an unanswered
-   * question, a pending permission, or an active reply are left alone.
-   */
+  sweepIdleSubSessions(now = Date.now()): string[] {
+    return this.sweepIdle("sub", this.settings.idleSubSessionMinutes, now);
+  }
+
   sweepIdleLeadSessions(now = Date.now()): string[] {
-    const underPressure = this.memory.get().level !== "ok";
-    const minutes = clampIdleLeadMinutes(this.settings.idleLeadMinutes);
-    if (!underPressure && minutes === 0) return [];
-    const idleMs = underPressure ? PRESSURE_IDLE_LEAD_MS : minutes * 60_000;
-    const sessionGroups = new Map(this.pool.listSessions().map((s) => [s.sessionKey, s.groupId]));
-    const waitingPermSessions = new Set<string>();
-    const waitingPermGroups = new Set<string>();
-    for (const p of this.pool.getPendingPermissions()) {
-      waitingPermSessions.add(p.sessionKey);
-      const gId = sessionGroups.get(p.sessionKey) ?? this.permissionGroupByRequestId.get(p.requestId);
-      if (gId) waitingPermGroups.add(gId);
-    }
-    const waitingQuestionSessions = new Set<string>();
-    const waitingQuestionGroups = new Set<string>();
-    for (const entry of this.pendingQuestions.values()) {
-      waitingQuestionSessions.add(entry.info.sessionKey);
-      waitingQuestionGroups.add(entry.info.groupId);
-    }
-    const released: string[] = [];
-    for (const session of this.pool.listSessions()) {
-      if (session.role !== "lead" || session.status !== "idle") continue;
-      if (now - session.updatedAt < idleMs) continue;
-      if (
-        waitingPermSessions.has(session.sessionKey) ||
-        waitingPermGroups.has(session.groupId) ||
-        waitingQuestionSessions.has(session.sessionKey) ||
-        waitingQuestionGroups.has(session.groupId) ||
-        this.activeAssistantBySession.has(session.sessionKey)
-      ) {
-        continue;
-      }
-      const asleep: SessionRecord = {
-        ...session,
-        status: "closed",
-        closedReason: "idle",
-        pid: undefined,
-        updatedAt: now,
-      };
-      this.archivedSessions.set(session.sessionKey, asleep);
-      released.push(session.sessionKey);
-      void this.pool.closeSession(session.sessionKey).then(() => {
+    return this.sweepIdle("lead", this.settings.idleLeadMinutes, now);
+  }
+
+  private sweepIdle(role: SessionRecord["role"], minutes: number | undefined, now: number): string[] {
+    const idle = idleSessions(
+      this.pool.listSessions(), role, minutes, this.memory.get().level !== "ok", now,
+      this.sessionWaits(), (key) => this.activeAssistantBySession.has(key),
+    );
+    for (const session of idle) this.sleepSession(session, now);
+    return idle.map((s) => s.sessionKey);
+  }
+
+  private sleepSession(session: SessionRecord, now: number): void {
+    const asleep: SessionRecord = { ...session, status: "closed", closedReason: "idle", pid: undefined, updatedAt: now };
+    this.archivedSessions.set(session.sessionKey, asleep);
+    void this.pool.closeSession(session.sessionKey).then(() => {
+      if (!this.pool.getSession(session.sessionKey) && this.archivedSessions.get(session.sessionKey) === asleep) {
         this.broadcast({ type: "session_updated", session: { ...asleep }, timestamp: Date.now() });
-      });
-    }
-    return released;
+      }
+    });
   }
 
   /**
@@ -950,7 +911,7 @@ export class AgentHubServer {
     }
     this.broadcast({ type: "settings_updated", settings: this.getSettings(), timestamp: Date.now() });
     if (patch.boardParallel !== undefined) {
-      this.pumpBoard();
+      this.boardScheduler.pump();
     }
     return this.getSettings();
   }
@@ -1091,12 +1052,12 @@ export class AgentHubServer {
           "",
           `助手：${answer.slice(0, 600)}`,
         ].join("\n"),
-        model: this.pickFastModelForTitle(agent),
+        model: group.modelAllowlist ? group.leadModel : this.pickFastModelForTitle(agent),
         effort: "low",
         injectSharedResources: false,
         injectPeerMcp: false,
         isolateWorktree: false,
-        groupId: "__internal",
+        groupId: group.modelAllowlist ? group.groupId : "__internal",
         label: "title",
       });
       const title = cleanGeneratedTitle(result.outputText);
@@ -1205,7 +1166,8 @@ export class AgentHubServer {
     to: AgentId;
     toLabel: string;
   } {
-    const group = this.groups.get(input.groupId && this.groups.has(input.groupId) ? input.groupId : this.defaultGroupId)!;
+    const group = this.groups.get(input.groupId || this.defaultGroupId);
+    if (!group) throw new Error(t("taskSessionMismatch"));
     if ((input.depth ?? 0) > 0 || input.from.trim().toLowerCase() !== group.leadAgent) {
       throw new Error("Only the current lead of the task can hand the lead role over.");
     }
@@ -1218,6 +1180,7 @@ export class AgentHubServer {
         `No enabled agent "${input.to}". Agents that can take over: ${others.map((d) => d.id).join(", ") || "(none)"}`,
       );
     }
+    resolveTaskModel(group.modelAllowlist, target.id);
     if (target.id === group.leadAgent) {
       throw new Error(`${target.id} already leads this task.`);
     }
@@ -1245,9 +1208,25 @@ export class AgentHubServer {
     void this.runLeadChat({ groupId: group.groupId, handoff: { from: pending.from, brief: pending.brief } }).catch(() => {});
   }
 
+  private validateTaskModels(lead: AgentId, model?: string, input?: ModelAllowlist) {
+    if (input === undefined) return;
+    const list = ModelAllowlistSchema.parse(input);
+    resolveTaskModel(list, lead, model);
+    for (const [agent, ids] of Object.entries(list)) {
+      if (!this.registry.isEnabledAgent(agent)) throw new Error(`Agent ${agent} is not enabled`);
+      const configured = this.registry.getDefinition(agent)?.models;
+      if (configured?.length) {
+        for (const id of ids) resolveTaskModel({ [agent]: configured }, agent, id);
+      }
+    }
+    return list;
+  }
+
   private syncGroupLeadModelFields(group: TaskGroup): void {
     const def = this.registry.getDefinition(group.leadAgent);
-    group.leadModel = group.agentModels?.[group.leadAgent] ?? def?.defaultModel;
+    group.leadModel = resolveTaskModel(
+      group.modelAllowlist, group.leadAgent, group.agentModels?.[group.leadAgent], def?.defaultModel,
+    );
     group.leadEffort = group.agentEfforts?.[group.leadAgent] ?? def?.defaultEffort;
   }
 
@@ -1255,6 +1234,7 @@ export class AgentHubServer {
     title?: string;
     leadAgent?: AgentId;
     leadModel?: string;
+    modelAllowlist?: ModelAllowlist;
     leadEffort?: string;
     cwd?: string;
     extraDirs?: string[];
@@ -1262,9 +1242,10 @@ export class AgentHubServer {
     const now = Date.now();
     const cwd = input?.cwd?.trim() ? this.requireDirectory(input.cwd) : this.baseCwd;
     const extraDirs = this.normalizeExtraDirs(input?.extraDirs, cwd);
-    this.groupCounter += 1;
     const rawTitle = input?.title?.trim();
     const leadAgent = input?.leadAgent ? this.requireKnownAgent(input.leadAgent) : this.getDefaultLead();
+    const modelAllowlist = this.validateTaskModels(leadAgent, input?.leadModel, input?.modelAllowlist);
+    this.groupCounter += 1;
     const agentModels: Record<string, string> = {};
     const agentEfforts: Record<string, string> = {};
     if (input?.leadModel?.trim()) {
@@ -1278,6 +1259,7 @@ export class AgentHubServer {
       title: rawTitle || translate(DEFAULT_LOCALE, "numberedTask", defaultTitleNumber),
       defaultTitleNumber: rawTitle ? null : defaultTitleNumber,
       leadAgent,
+      modelAllowlist,
       agentModels,
       agentEfforts,
       cwd,
@@ -1303,6 +1285,7 @@ export class AgentHubServer {
       title?: string;
       leadAgent?: AgentId;
       leadModel?: string;
+      modelAllowlist?: ModelAllowlist;
       leadEffort?: string;
       cwd?: string;
       extraDirs?: string[];
@@ -1322,6 +1305,7 @@ export class AgentHubServer {
         this.normalizeExtraDirs(item.extraDirs, resolvedCwd);
       }
       const targetLead = item.leadAgent?.trim() ? this.requireKnownAgent(item.leadAgent) : this.getDefaultLead();
+      this.validateTaskModels(targetLead, item.leadModel, item.modelAllowlist);
       if (!this.registry.isEnabledAgent(targetLead)) {
         throw new Error(`Lead agent ${targetLead} is not enabled`);
       }
@@ -1337,6 +1321,7 @@ export class AgentHubServer {
         title: item.title,
         leadAgent: item.leadAgent?.trim() || undefined,
         leadModel: item.leadModel,
+        modelAllowlist: item.modelAllowlist,
         leadEffort: item.leadEffort,
         cwd: item.cwd,
         extraDirs: item.extraDirs,
@@ -1366,15 +1351,16 @@ export class AgentHubServer {
     }
 
     this.broadcastBoardUpdated();
-    this.pumpBoard();
+    this.boardScheduler.pump();
     return groups;
   }
 
   listBoardCards(): BoardCard[] {
     const cards: BoardCard[] = [];
+    const waits = this.sessionWaits();
     for (const group of this.groups.values()) {
       if (group.board && !group.archived) {
-        const waitingReason = this.boardWaiting(group.groupId);
+        const waitingReason = boardWaiting(group, waits);
         cards.push({
           groupId: group.groupId,
           title: group.title,
@@ -1427,36 +1413,12 @@ export class AgentHubServer {
     }
   }
 
-  private boardWaiting(groupId: string): BoardWaitingReason | undefined {
-    const group = this.groups.get(groupId);
-    if (!group || !group.board || group.board.status !== "running") {
-      return undefined;
-    }
-    if (group.board.interrupted) return "interrupted";
-    if (group.board.stalled) return "stalled";
-    for (const entry of this.pendingQuestions.values()) {
-      if (entry.info.groupId === groupId) return "question";
-    }
-    const pendingPerms = this.pool.getPendingPermissions();
-    if (pendingPerms.length > 0) {
-      const sessionGroups = new Map(this.pool.listSessions().map((s) => [s.sessionKey, s.groupId]));
-      for (const perm of pendingPerms) {
-        const gId =
-          sessionGroups.get(perm.sessionKey) ??
-          this.permissionGroupByRequestId.get(perm.requestId) ??
-          this.findGroupIdForSessionKey(perm.sessionKey);
-        if (gId === groupId) return "permission";
-      }
-    }
-    return undefined;
-  }
-
   private refreshBoardIfRelevant(groupId: string | undefined): void {
     if (!groupId) return;
     const group = this.groups.get(groupId);
     if (group?.board) {
       this.broadcastBoardUpdated();
-      this.pumpBoard();
+      this.boardScheduler.pump();
     }
   }
 
@@ -1476,57 +1438,7 @@ export class AgentHubServer {
       timestamp: group.updatedAt,
     });
     this.broadcastBoardUpdated();
-    this.pumpBoard();
-  }
-
-  private pumpBoard(): void {
-    if (this.pumpingBoard) {
-      this.pumpPending = true;
-      return;
-    }
-    this.pumpingBoard = true;
-    try {
-      do {
-        this.pumpPending = false;
-        if (this.memory.get().level !== "ok") {
-          return;
-        }
-        const waitingIds = new Set<string>();
-        for (const group of this.groups.values()) {
-          if (group.board && !group.archived && this.boardWaiting(group.groupId)) {
-            waitingIds.add(group.groupId);
-          }
-        }
-        const toStart = pickToStart(
-          [...this.groups.values()],
-          waitingIds,
-          clampBoardParallel(this.settings.boardParallel),
-        );
-        for (const groupId of toStart) {
-          const group = this.groups.get(groupId);
-          if (!group || !group.board || group.board.status !== "queued") continue;
-          group.board.status = "running";
-          group.board.startedAt = Date.now();
-          this.boardChanged(group);
-
-          const startedBoard = group.board;
-          void this.runLeadChat({
-            groupId,
-            prompt: startedBoard.brief,
-            boardDispatch: { rejectNote: startedBoard.rejectNote },
-          }).catch((err) => {
-            if (!group.archived && group.board === startedBoard && group.board.status === "running" && !group.board.interrupted) {
-              group.board.status = "failed";
-              group.board.failReason = err instanceof Error ? err.message : String(err);
-              group.board.closedAt = Date.now();
-              this.boardChanged(group);
-            }
-          });
-        }
-      } while (this.pumpPending);
-    } finally {
-      this.pumpingBoard = false;
-    }
+    this.boardScheduler.pump();
   }
 
   private releaseBoardSessions(groupId: string): void {
@@ -1551,19 +1463,7 @@ export class AgentHubServer {
     }
     for (const session of liveSessions) {
       if (session.groupId !== groupId) continue;
-      const asleep: SessionRecord = {
-        ...session,
-        status: "closed",
-        closedReason: "idle",
-        pid: undefined,
-        updatedAt: now,
-      };
-      this.archivedSessions.set(session.sessionKey, asleep);
-      void this.pool.closeSession(session.sessionKey).then(() => {
-        if (!this.pool.getSession(session.sessionKey)) {
-          this.broadcast({ type: "session_updated", session: { ...asleep }, timestamp: Date.now() });
-        }
-      });
+      this.sleepSession(session, now);
     }
   }
 
@@ -1572,7 +1472,7 @@ export class AgentHubServer {
     if (!group || group.archived || !group.board || group.board.status !== "running") {
       return;
     }
-    if (this.boardWaiting(groupId)) return;
+    if (boardWaiting(group, this.sessionWaits())) return;
     if (this.pendingHandoffs.has(groupId)) return;
     if (this.steerPending.has(buildSessionKey(group.leadAgent, `${groupId}__lead`))) return;
     const hasBusySession = this.pool.listSessions().some(
@@ -1776,6 +1676,7 @@ export class AgentHubServer {
     if (!group) {
       throw new Error(`Unknown task group: ${input.groupId}`);
     }
+    if (input.leadAgent) resolveTaskModel(group.modelAllowlist, input.leadAgent.trim().toLowerCase());
     let changed = false;
     const cleanTitle = input.title?.trim();
     if (cleanTitle && (cleanTitle !== group.title || typeof group.defaultTitleNumber === "number")) {
@@ -1850,7 +1751,7 @@ export class AgentHubServer {
     }
     if (changed && group.board) {
       this.broadcastBoardUpdated();
-      this.pumpBoard();
+      this.boardScheduler.pump();
     }
     return { ...group };
   }
@@ -1861,6 +1762,7 @@ export class AgentHubServer {
     if (!group) {
       throw new Error(`Unknown task group: ${groupId}`);
     }
+    resolveTaskModel(group.modelAllowlist, validAgent);
     if (group.leadAgent === validAgent) {
       return { ...group };
     }
@@ -1925,6 +1827,30 @@ export class AgentHubServer {
       throw new Error(`Unknown task group: ${groupId}`);
     }
     const targetAgent = input.agent ? this.requireKnownAgent(input.agent) : group.leadAgent;
+    resolveTaskModel(group.modelAllowlist, targetAgent, input.model);
+    let updatedSession: SessionRecord | undefined;
+    const leadSessionKey = buildSessionKey(targetAgent, `${group.groupId}__lead`);
+    const existingSession = this.pool.getSession(leadSessionKey);
+    if (existingSession && existingSession.status !== "closed" && existingSession.status !== "error") {
+      const def = this.registry.getDefinition(targetAgent);
+      const catalog = existingSession.modelCatalog ?? this.registry.getModelCatalog(targetAgent);
+      const effectiveModel =
+        input.model !== undefined
+          ? resolveTaskModel(group.modelAllowlist, targetAgent, input.model, def?.defaultModel || catalog?.models[0]?.id)
+          : undefined;
+      const effectiveEffort =
+        input.effort !== undefined
+          ? input.effort.trim() || def?.defaultEffort
+          : undefined;
+      if (effectiveModel || effectiveEffort) {
+        updatedSession = await this.pool.setSessionModel(
+          leadSessionKey,
+          effectiveModel,
+          effectiveEffort,
+        );
+      }
+    }
+
     group.agentModels ??= {};
     group.agentEfforts ??= {};
 
@@ -1953,30 +1879,7 @@ export class AgentHubServer {
       timestamp: group.updatedAt,
     });
 
-    const leadSessionKey = buildSessionKey(targetAgent, `${group.groupId}__lead`);
-    const existingSession = this.pool.getSession(leadSessionKey);
-    if (existingSession && existingSession.status !== "closed" && existingSession.status !== "error") {
-      const def = this.registry.getDefinition(targetAgent);
-      const catalog = existingSession.modelCatalog ?? this.registry.getModelCatalog(targetAgent);
-      const effectiveModel =
-        input.model !== undefined
-          ? input.model.trim() || def?.defaultModel || catalog?.models[0]?.id
-          : undefined;
-      const effectiveEffort =
-        input.effort !== undefined
-          ? input.effort.trim() || def?.defaultEffort
-          : undefined;
-      if (effectiveModel || effectiveEffort) {
-        const updatedSession = await this.pool.setSessionModel(
-          leadSessionKey,
-          effectiveModel,
-          effectiveEffort,
-        );
-        return { group: { ...group }, session: updatedSession };
-      }
-    }
-
-    return { group: { ...group } };
+    return { group: { ...group }, session: updatedSession };
   }
 
   async deleteGroup(groupId: string): Promise<void> {
@@ -2120,7 +2023,7 @@ export class AgentHubServer {
 
     if (hadBoard) {
       this.broadcastBoardUpdated();
-      this.pumpBoard();
+      this.boardScheduler.pump();
     }
   }
 
@@ -2158,6 +2061,7 @@ export class AgentHubServer {
           status: "closed",
           pid: undefined,
           isWorktree: false,
+          acpSessionId: undefined,
           effectiveCwd: baseCwd,
           branch: undefined,
           updatedAt: Date.now(),
@@ -2442,8 +2346,8 @@ export class AgentHubServer {
     this.ledgers.clear();
     for (const group of state.groups) {
       if (!group?.groupId) continue;
-      // An agent removed since the last run cannot lead; fall back instead of breaking the task.
-      if (!knownAgent(group.leadAgent)) {
+      // Only unrestricted tasks can safely substitute a global lead after agent removal.
+      if (!group.modelAllowlist && !knownAgent(group.leadAgent)) {
         group.leadAgent = this.getDefaultLead();
       }
       if (group.board?.status === "running") {
@@ -3025,6 +2929,7 @@ export class AgentHubServer {
   }
 
   private flushLeadInbox(groupId: string): void {
+    if (this.stopping) return;
     const queued = this.leadInbox.get(groupId);
     if (!queued || queued.length === 0) return;
     const group = this.groups.get(groupId);
@@ -3677,9 +3582,12 @@ export class AgentHubServer {
   ): WarmSessionOptions {
     const lead = group.leadAgent;
     const def = this.registry.getDefinition(lead);
+    const sessionName = overrides?.session ?? `${group.groupId}__lead`;
+    const key = buildSessionKey(lead, sessionName);
     return {
       agent: lead,
-      sessionName: overrides?.session ?? `${group.groupId}__lead`,
+      sessionName,
+      previous: this.pool.getSession(key) ?? this.archivedSessions.get(key),
       baseCwd: overrides?.cwd ?? group.cwd,
       injectSharedResources: true,
       isolateWorktree: false,
@@ -3688,7 +3596,7 @@ export class AgentHubServer {
       groupId: group.groupId,
       role: "lead",
       label: t("leadSession"),
-      model: overrides?.model?.trim() || group.agentModels?.[lead] || def?.defaultModel,
+      model: resolveTaskModel(group.modelAllowlist, lead, overrides?.model, group.agentModels?.[lead] || def?.defaultModel),
       effort: overrides?.effort?.trim() || group.agentEfforts?.[lead] || def?.defaultEffort,
     };
   }
@@ -3876,7 +3784,10 @@ export class AgentHubServer {
     const targetGroupId =
       input.groupId && this.groups.has(input.groupId) ? input.groupId : this.defaultGroupId;
     const group = this.groups.get(targetGroupId)!;
+    if (input.groupId && group.groupId !== input.groupId) throw new Error(t("taskSessionMismatch"));
     const boardAtTurnStart = group.board;
+    resolveTaskModel(group.modelAllowlist, input.leadAgent?.trim().toLowerCase() || group.leadAgent, input.model);
+    checkModelCommand(group.modelAllowlist, input.prompt ?? "");
 
     if (input.leadAgent) {
       this.setGroupLeadAgent(group.groupId, input.leadAgent);
@@ -3909,6 +3820,7 @@ export class AgentHubServer {
             .join("、")),
         );
       }
+      resolveTaskModel(group.modelAllowlist, target.id);
       if (target.id === previous) {
         throw new Error(t("alreadyLeadsThisTask", this.agentLabel(previous)));
       }
@@ -3957,32 +3869,10 @@ export class AgentHubServer {
       });
     }
 
-    // A lead session that died or was closed starts blank; hand it the history again.
-    const existingLead = this.pool.getSession(sessionKey);
-    if (!existingLead || existingLead.status === "closed" || existingLead.status === "error") {
-      if (ledger.getAllTurns().length > 0) {
-        ledger.forgetAgent(lead);
-      }
-    }
-    // A fresh lead session learns about the task's other directories from its first prompt
-    // (adapters that support it also get them as additionalDirectories in session/new).
-    const startsFresh = !existingLead || existingLead.status === "closed" || existingLead.status === "error";
     const extraDirsNote =
-      startsFresh && (group.extraDirs?.length ?? 0) > 0
+      (group.extraDirs?.length ?? 0) > 0
         ? `\n\n<additional_directories>\nBesides the working directory, this task also covers these directories. Read and edit files there as needed:\n${group.extraDirs!.map((d) => `- ${d}`).join("\n")}\n</additional_directories>`
         : "";
-    // On a handoff the previous lead's own brief replaces the mechanical history. It only counts
-    // as delivered once this turn succeeds (recordTurn); a failed takeover gets the history later.
-    const leadPromptMeta = input.handoff
-      ? {
-          prompt: `${promptForAgent}${extraDirsNote}`,
-          handoffTokens: estimateTokens(promptForAgent),
-          missedTurnsCount: 0,
-        }
-      : ledger.buildLeadPromptWithMeta(lead, `${promptForAgent}${extraDirsNote}`, () =>
-          this.buildLeadTaskState(group),
-        );
-
     if (!prepared.reusedUserMessage) {
       const now = Date.now();
       this.upsertMessage({
@@ -4029,7 +3919,16 @@ export class AgentHubServer {
     try {
       const result = await this.pool.runTurn({
         ...this.buildLeadSessionOptions(group, input),
-        prompt: leadPromptMeta.prompt,
+        prompt: promptForAgent,
+        preparePrompt: (start) => {
+          if (start === "new") ledger.forgetAgent(lead);
+          if (start === "restored") ledger.resumeAgent(lead);
+          const prompt = promptForAgent + (start === "live" ? "" : extraDirsNote);
+          // A handoff brief replaces the mechanical history for this turn.
+          return input.handoff
+            ? { prompt, handoffTokens: estimateTokens(promptForAgent) }
+            : ledger.buildLeadPromptWithMeta(lead, prompt, () => this.buildLeadTaskState(group));
+        },
         images: savedImages.map(({ name, mimeType, data, localPath }) => ({
           name,
           mimeType,
@@ -4037,7 +3936,6 @@ export class AgentHubServer {
           localPath,
         })),
         rawUserPrompt: effectiveUserPrompt,
-        handoffTokens: leadPromptMeta.handoffTokens,
       });
 
       assistantMsg.status = result.stopReason === "cancelled" ? "cancelled" : "done";
@@ -4057,7 +3955,7 @@ export class AgentHubServer {
         sessionKey: result.sessionKey,
         role: "lead",
         agent: lead,
-        handoffTokens: leadPromptMeta.handoffTokens,
+        handoffTokens: result.handoffTokens,
         injectedTokens: result.injectedTokens,
         usage: result.usage,
       });
@@ -4142,6 +4040,8 @@ export class AgentHubServer {
     outputText: string;
     stopReason: string;
   }> {
+    // Let settleInterruptedTask register the interrupted task before consuming steerPending.
+    if (input.steer) await this.dispatchSettlements.get(input.sessionKey);
     const session = this.pool.getSession(input.sessionKey) ?? this.archivedSessions.get(input.sessionKey);
     if (!session) {
       throw new Error(`Unknown session: ${input.sessionKey}`);
@@ -4149,6 +4049,10 @@ export class AgentHubServer {
     if (this.groups.get(session.groupId)?.archived) {
       throw new Error(t("thisTaskIsArchivedRestoreItBefore"));
     }
+
+    const policy = this.groups.get(session.groupId)?.modelAllowlist;
+    checkModelCommand(policy, input.prompt ?? "");
+    const selectedModel = resolveTaskModel(policy, session.agent, input.model, policy ? session.currentModelId : undefined);
 
     // Guidance after an interruption continues the dispatched task that was interrupted.
     const steeredTask = input.steer ? this.steeredTasks.get(session.sessionKey) : undefined;
@@ -4159,7 +4063,6 @@ export class AgentHubServer {
     const recap = this.buildSubSessionRecap(session.sessionKey);
     const prepared = this.resolveTurnInputForChat(streamKey, input);
     const { savedImages, savedFiles, displayUserText, effectiveUserPrompt } = prepared;
-    const promptForAgent = `${recap}${prepared.promptForAgent}`;
 
     if (!prepared.reusedUserMessage) {
       const now = Date.now();
@@ -4204,7 +4107,9 @@ export class AgentHubServer {
         agent: session.agent,
         sessionName: session.name,
         baseCwd: session.baseCwd,
-        prompt: promptForAgent,
+        previous: session,
+        prompt: prepared.promptForAgent,
+        preparePrompt: (start) => subPrompt(start, recap, "", prepared.promptForAgent),
         images: savedImages.map(({ name, mimeType, data, localPath }) => ({
           name,
           mimeType,
@@ -4212,7 +4117,6 @@ export class AgentHubServer {
           localPath,
         })),
         rawUserPrompt: effectiveUserPrompt,
-        handoffTokens: recap ? estimateTokens(recap) : 0,
         injectSharedResources: true,
         isolateWorktree: session.isWorktree,
         callDepth: 1,
@@ -4221,7 +4125,7 @@ export class AgentHubServer {
         role: session.role,
         label: session.label,
         parentSessionKey: session.parentSessionKey,
-        model: input.model,
+        model: selectedModel,
         effort: input.effort,
       });
 
@@ -4242,7 +4146,7 @@ export class AgentHubServer {
         sessionKey: result.sessionKey,
         role: session.role,
         agent: session.agent,
-        handoffTokens: recap ? estimateTokens(recap) : 0,
+        handoffTokens: result.handoffTokens,
         injectedTokens: result.injectedTokens,
         usage: result.usage,
       });
@@ -4293,11 +4197,12 @@ export class AgentHubServer {
     }
 
     const callerSessionRecord = this.pool.getSession(body.callerSession);
+    if (body.groupId && callerSessionRecord && callerSessionRecord.groupId !== body.groupId) {
+      throw new Error(t("taskSessionMismatch"));
+    }
     const explicitOrCallerGroupId = body.groupId || callerSessionRecord?.groupId;
-    const groupId =
-      explicitOrCallerGroupId && this.groups.has(explicitOrCallerGroupId)
-        ? explicitOrCallerGroupId
-        : this.defaultGroupId;
+    const groupId = explicitOrCallerGroupId || this.defaultGroupId;
+    if (!this.groups.has(groupId)) throw new Error(t("taskSessionMismatch"));
     const rawLabel = (body.session ?? `peer-${body.targetAgent}`).replace(/^.*__sub__/, "");
 
     const targetSessionName = explicitOrCallerGroupId
@@ -4323,10 +4228,15 @@ export class AgentHubServer {
     const target = this.resolvePeerTarget(body);
     // Every delegated session starts from the task's shared context: the common section,
     // whatever this call asked for, and an index of the rest.
-    const contextPrefix =
-      this.buildSubSessionRecap(target.targetSessionKey) + this.taskContext.buildPrefix(target.groupId, want);
+    const recap = this.buildSubSessionRecap(target.targetSessionKey);
+    const contextPrefix = this.taskContext.buildPrefix(target.groupId, want);
     const group = this.groups.get(target.groupId)!;
-    const cleanModel = body.model?.trim() || undefined;
+    checkModelCommand(group.modelAllowlist, body.prompt);
+    const liveTarget = this.pool.getSession(target.targetSessionKey);
+    const preferred = liveTarget?.currentModelId ?? this.archivedSessions.get(target.targetSessionKey)?.currentModelId ??
+      group.agentModels?.[body.targetAgent] ?? this.registry.getDefinition(body.targetAgent)?.defaultModel;
+    const cleanModel = resolveTaskModel(group.modelAllowlist, body.targetAgent, body.model,
+      group.modelAllowlist ? preferred : undefined);
     const cleanEffort = body.effort?.trim() || undefined;
     const taskId = `task-${randomUUID().slice(0, 8)}`;
     const now = Date.now();
@@ -4383,7 +4293,6 @@ export class AgentHubServer {
     this.upsertMessage(assistantMsg);
 
     const desiredBaseCwd = path.resolve(body.cwd ?? group.cwd);
-    const liveTarget = this.pool.getSession(target.targetSessionKey);
     const cwdMismatch = Boolean(
       liveTarget &&
         liveTarget.status !== "closed" &&
@@ -4395,9 +4304,10 @@ export class AgentHubServer {
       agent: body.targetAgent,
       sessionName: target.targetSessionName,
       baseCwd: desiredBaseCwd,
-      prompt: `${contextPrefix}${body.prompt}`,
+      previous: liveTarget ?? this.archivedSessions.get(target.targetSessionKey),
+      prompt: body.prompt,
+      preparePrompt: (start: "new" | "restored" | "live") => subPrompt(start, recap, contextPrefix, body.prompt),
       rawUserPrompt: body.prompt,
-      handoffTokens: contextPrefix ? estimateTokens(contextPrefix) : 0,
       injectSharedResources: true,
       isolateWorktree: body.isolateWorktree,
       callDepth: body.depth + 1,
@@ -4413,7 +4323,7 @@ export class AgentHubServer {
       ? this.pool.closeSession(target.targetSessionKey).then(() => this.pool.runTurn(turnOptions))
       : this.pool.runTurn(turnOptions);
 
-    void turnPromise
+    const settlement = turnPromise
       .then(async (res) => {
         task.outputText = res.outputText;
         task.worktreePath = res.isWorktree ? res.effectiveCwd : undefined;
@@ -4444,7 +4354,7 @@ export class AgentHubServer {
           sessionKey: res.sessionKey,
           role: "sub",
           agent: body.targetAgent,
-          handoffTokens: 0,
+          handoffTokens: res.handoffTokens,
           injectedTokens: res.injectedTokens,
           usage: res.usage,
         });
@@ -4475,7 +4385,11 @@ export class AgentHubServer {
         if (this.activeAssistantBySession.get(target.targetSessionKey)?.messageId === assistantMsg.messageId) {
           this.activeAssistantBySession.delete(target.targetSessionKey);
         }
+        if (this.dispatchSettlements.get(target.targetSessionKey) === settlement) {
+          this.dispatchSettlements.delete(target.targetSessionKey);
+        }
       });
+    this.dispatchSettlements.set(target.targetSessionKey, settlement);
 
     return { ...task };
   }
@@ -4767,7 +4681,25 @@ export class AgentHubServer {
           sendJson(res, 200, { ok: true, url: this.url, port: this.port });
           return;
         }
-        const groupId = reqUrl.searchParams.get("groupId") || undefined;
+        const groupId = caller.role === "agent" ? caller.identity.groupId : reqUrl.searchParams.get("groupId") || undefined;
+        // peer_list_agents must describe this task's choices, even if the caller supplies another group ID.
+        const scoped = caller.role === "agent" && groupId ? this.groups.get(groupId) : undefined;
+        const list = scoped?.modelAllowlist;
+        if (scoped && list) {
+          const adapters = this.registry.getHealthList(false)
+            .filter(({ agent }) => Object.hasOwn(list, agent))
+            .map(({ agent, label, available, reason }) => ({
+              agent, label, available, reason, models: list[agent],
+              defaultModel: resolveTaskModel(list, agent, scoped.agentModels?.[agent], this.registry.getDefinition(agent)?.defaultModel),
+            }));
+          sendJson(res, 200, {
+            ok: true, leadAgent: scoped.leadAgent, baseCwd: scoped.cwd, adapters,
+            agents: adapters.map(a => a.agent),
+            sessions: this.pool.listSessions().filter(s => s.groupId === groupId)
+              .map(({ sessionKey, status, effectiveCwd, branch }) => ({ sessionKey, status, effectiveCwd, branch })),
+          });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
           url: this.url,
@@ -5678,6 +5610,7 @@ export class AgentHubServer {
   }
 
   async start(preferredPort = 4317): Promise<string> {
+    this.stopping = false;
     const server = http.createServer((req, res) => {
       void withLocale(negotiateLocale(req.headers["accept-language"]), () => this.handleRequest(req, res));
     });
@@ -5768,7 +5701,7 @@ export class AgentHubServer {
       this.sweepIdleLeadSessions();
     }, 60_000);
     this.idleSweepTimer.unref();
-    this.pumpBoard();
+    this.boardScheduler.pump();
 
     if (this.writeRuntimeFile) {
       fs.mkdirSync(path.dirname(RUNTIME_FILE), { recursive: true });
@@ -5799,6 +5732,7 @@ export class AgentHubServer {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     this.memory.stop();
     if (this.idleSweepTimer) {
       clearInterval(this.idleSweepTimer);
@@ -5816,7 +5750,7 @@ export class AgentHubServer {
     this.permissionGroupByRequestId.clear();
     // Save before the sessions are torn down, so they are recorded as they were.
     this.markStreamingMessagesForSave();
-    this.stateStore?.flush();
+    await this.stateStore?.finish();
     this.workflows.abortActiveGates();
     await this.pool.disposeAll();
     for (const ws of this.wsClients) {

@@ -23,6 +23,19 @@ function reply(agent: string, toolCalls: SessionToolCall[], timestamp = 1): Chat
   };
 }
 
+test("a restored lead only needs turns handled since it last ran", () => {
+  const ledger = new ThreadLedger();
+  ledger.recordTurn({ leadAgent: "a", userText: "old request", assistantSummary: "old answer" });
+  ledger.recordTurn({ leadAgent: "b", userText: "other request", assistantSummary: "other answer" });
+  const restored = ThreadLedger.fromState(ledger.exportState());
+  restored.resumeAgent("a");
+  const prompt = restored.buildLeadPrompt("a", "continue");
+  assert.doesNotMatch(prompt, /old answer/);
+  assert.match(prompt, /other answer/);
+  restored.forgetAgent("a");
+  assert.match(restored.buildLeadPrompt("a", "continue"), /old answer/);
+});
+
 test("only tool calls that wrote files count as edits", () => {
   assert.deepEqual(editedPaths(call({ kind: "edit", diffs: [{ path: "a.ts", newText: "x" }, { path: "a.ts", newText: "y" }] })), ["a.ts"]);
   assert.deepEqual(editedPaths(call({ kind: "edit", locations: [{ path: "b.ts" }] })), ["b.ts"]);

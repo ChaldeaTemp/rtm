@@ -80,7 +80,10 @@ async function main(): Promise<void> {
       prompt: "Remember OSPREY-58 for later.",
     });
     const key = task.targetSessionKey;
-    check("sub-session finished", await until(() => sessions().find((s) => s.sessionKey === key)?.status === "idle"));
+    // An idle adapter may still have a pending workspace inspection for this task.
+    check("sub-session finished", await until(async () =>
+      (await hub.waitForTask(task.taskId, 0))?.status === "completed" &&
+      sessions().find((s) => s.sessionKey === key)?.status === "idle"));
     const pid = sessions().find((s) => s.sessionKey === key)?.pid as number;
     check("kept while recently used", hub.sweepIdleSubSessions().length === 0);
     check("released after the idle time", hub.sweepIdleSubSessions(Date.now() + 16 * 60_000).join() === key);
@@ -344,8 +347,7 @@ async function main(): Promise<void> {
     });
     await until(() => sessions().find((s) => s.sessionKey === steered.targetSessionKey)?.status === "busy", 15000);
     res = await post("/api/peer/cancel", { sessionKey: steered.targetSessionKey, steer: true });
-    await until(() => sessions().find((s) => s.sessionKey === steered.targetSessionKey)?.status === "idle", 15000);
-    await sleep(300);
+    // Send guidance as soon as cancellation is acknowledged, even if Git inspection is pending.
     check("an interrupted-to-redirect task stays open", taskOf(steered.taskId).status === "running", taskOf(steered.taskId).status);
     const guided = await hub.runSubSessionChat({ sessionKey: steered.targetSessionKey, prompt: "Do it the second way.", steer: true });
     check(
@@ -375,7 +377,6 @@ async function main(): Promise<void> {
     await until(() => sessions().find((s) => s.sessionKey === oneKey)?.status === "busy", 15000);
     await post("/api/peer/cancel", { sessionKey: oneKey, steer: true });
     await until(() => sessions().find((s) => s.sessionKey === oneKey)?.status === "idle", 15000);
-    await sleep(300);
     check("the step is still running after the interruption", (await wf5()).steps[0].status === "running" && (await wf5()).status === "running", (await wf5()).steps[0].status);
     await hub.runSubSessionChat({ sessionKey: oneKey, prompt: "Take the short route.", steer: true });
     check("the workflow goes on and completes", await until(async () => (await wf5()).status === "completed", 30000), (await wf5()).status);

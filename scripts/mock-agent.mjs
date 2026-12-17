@@ -189,7 +189,27 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "initialize") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+    const recovery = process.env.MOCK_RECOVERY;
+    const agentCapabilities = {
+      loadSession: !!recovery,
+      sessionCapabilities: recovery && recovery !== "load" ? { resume: {} } : {},
+    };
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities } });
+  } else if (msg.method === "session/resume" || msg.method === "session/load") {
+    const { sessionId, mcpServers } = msg.params;
+    appendLog("session-turns.log", { event: msg.method, sessionId, mcp: mcpServers.map(s => s.name) });
+    const recovery = process.env.MOCK_RECOVERY;
+    if (recovery === "missing" || (recovery === "retry" && msg.method === "session/resume")) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "No saved session" } });
+      return;
+    }
+    const sess = { model: "mock-default", effort: "medium", omitStatus: false, delayedWrites: [] };
+    sessions.set(sessionId, sess);
+    if (msg.method === "session/load") {
+      send({ jsonrpc: "2.0", method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD-REPLAY" } } } });
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions(sess) } });
   } else if (msg.method === "session/new") {
     const sessionId = `mock-${process.pid}-${++sessionSeq}`;
     const sess = { model: "mock-default", effort: "medium", omitStatus: false, delayedWrites: [] };

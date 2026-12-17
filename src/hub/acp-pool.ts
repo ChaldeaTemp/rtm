@@ -1,3 +1,5 @@
+import { checkModelCommand, resolveTaskModel, type ModelAllowlist } from "./task-models.js";
+import { openAcpSession, recoverableId, TurnUpdates } from "./acp-session.js";
 import { t } from "./i18n.js";
 import fs from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -278,7 +280,8 @@ interface ManagedSession {
   record: SessionRecord;
   child: ChildProcess;
   conn: acp.ClientConnection;
-  activeSession: acp.ActiveSession;
+  updates: TurnUpdates;
+  firstTurn: "new" | "restored" | "live";
   queue: Promise<void>;
   stderrTail: string[];
   initializeCapabilities?: unknown;
@@ -291,6 +294,7 @@ interface ManagedSession {
 }
 
 interface EnsureSessionOptions {
+  previous?: SessionRecord;
   agent: AgentId;
   sessionName: string;
   baseCwd: string;
@@ -308,7 +312,7 @@ interface EnsureSessionOptions {
 
 export type WarmSessionOptions = Omit<
   RunTurnOptions,
-  "prompt" | "images" | "rawUserPrompt" | "handoffTokens"
+  "prompt" | "images" | "rawUserPrompt" | "handoffTokens" | "preparePrompt"
 >;
 
 export interface WarmSessionResult {
@@ -329,6 +333,7 @@ function readPositiveIntEnv(name: string, fallback: number): number {
 
 function toEnsureSessionOptions(options: WarmSessionOptions): EnsureSessionOptions {
   return {
+    previous: options.previous,
     agent: options.agent,
     sessionName: options.sessionName,
     baseCwd: options.baseCwd,
@@ -351,6 +356,9 @@ interface PendingPermissionWaiter {
 }
 
 export interface RunTurnOptions {
+  previous?: SessionRecord;
+  /** Select history only after the actual start outcome is known, including pre-warmed sessions. */
+  preparePrompt?: (start: ManagedSession["firstTurn"]) => { prompt: string; handoffTokens: number };
   agent: AgentId;
   sessionName: string;
   baseCwd: string;
@@ -380,6 +388,7 @@ export interface RunTurnResult {
   peerToolsCalled: string[];
   usage: TurnUsage;
   injectedTokens: number;
+  handoffTokens: number;
 }
 
 export function buildSessionKey(agent: AgentId, sessionName: string): string {
@@ -408,6 +417,7 @@ export class AcpPool extends EventEmitter {
   private peerTokenIssuer?: (identity: { sessionKey: string; agent: string; groupId?: string; depth: number }) => string;
   private resourceManager?: SharedResourceManager;
   private registry?: AgentRegistry;
+  private modelAllowlist?: (groupId: string) => ModelAllowlist | undefined;
   private extraDirsResolver?: (groupId: string) => string[];
   private sharedMcpResolver?: (input: {
     agent: AgentId;
@@ -456,6 +466,20 @@ export class AcpPool extends EventEmitter {
     resolver: (input: { agent: AgentId; role: "lead" | "sub"; cwd: string; httpSupported: boolean }) => Array<Record<string, unknown>>,
   ): void {
     this.sharedMcpResolver = resolver;
+  }
+
+  setModelAllowlistResolver(resolve: (groupId: string) => ModelAllowlist | undefined): void {
+    this.modelAllowlist = resolve;
+  }
+
+  private confirmModel(managed: ManagedSession, requested?: string): void {
+    const { agent, groupId, currentModelId } = managed.record;
+    const list = this.modelAllowlist?.(groupId);
+    if (!list) return;
+    if (!currentModelId || (requested && currentModelId !== requested)) {
+      throw new Error(t("taskModelUnconfirmed", agent, requested ?? ""));
+    }
+    resolveTaskModel(list, agent, currentModelId);
   }
 
   setExtraDirsResolver(resolver: (groupId: string) => string[]): void {
@@ -550,29 +574,14 @@ export class AcpPool extends EventEmitter {
     }
 
     const modelId = desiredModel?.trim();
+    const list = this.modelAllowlist?.(managed.record.groupId);
+    resolveTaskModel(list, managed.record.agent, modelId);
     const effort = desiredEffort?.trim();
     let changed = false;
 
     if (modelId && modelId !== managed.record.currentModelId) {
       const catalog = managed.modelCatalog;
-      if (catalog?.modelControl === "config_option" && catalog.modelConfigId) {
-        const resp = await managed.conn.agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: managed.record.acpSessionId,
-          configId: catalog.modelConfigId,
-          value: modelId,
-        });
-        const updated = extractModelCatalogFromConfigOptions(
-          managed.record.agent,
-          (resp as { configOptions?: unknown } | undefined)?.configOptions,
-          catalog,
-        );
-        if (!updated.currentModelId) {
-          updated.currentModelId = modelId;
-        }
-        this.syncCatalogToManaged(managed, updated, true);
-        managed.record.currentModelId = updated.currentModelId ?? modelId;
-        changed = true;
-      } else if (catalog?.modelControl === "legacy_set_model") {
+      if (catalog?.modelControl === "legacy_set_model") {
         await (
           managed.conn.agent as unknown as {
             request: (method: string, params: unknown) => Promise<unknown>;
@@ -592,7 +601,7 @@ export class AcpPool extends EventEmitter {
       } else {
         const resp = await managed.conn.agent.request(acp.methods.agent.session.setConfigOption, {
           sessionId: managed.record.acpSessionId,
-          configId: "model",
+          configId: catalog?.modelConfigId || "model",
           value: modelId,
         });
         const updated = extractModelCatalogFromConfigOptions(
@@ -600,6 +609,11 @@ export class AcpPool extends EventEmitter {
           (resp as { configOptions?: unknown } | undefined)?.configOptions,
           catalog,
         );
+        if (list && updated.currentModelId !== modelId) {
+          // Do not trust the previous selection after a refused or ambiguous switch.
+          managed.record.currentModelId = undefined;
+          throw new Error(t("taskModelUnconfirmed", managed.record.agent, modelId));
+        }
         if (!updated.currentModelId) {
           updated.currentModelId = modelId;
         }
@@ -654,6 +668,7 @@ export class AcpPool extends EventEmitter {
     }
     const run = managed.queue.then(async () => {
       await this.applySessionSelection(managed, modelId, effort);
+      this.confirmModel(managed, modelId?.trim());
       return { ...managed.record };
     });
     managed.queue = run.then(
@@ -770,6 +785,9 @@ export class AcpPool extends EventEmitter {
   private async ensureSession(options: EnsureSessionOptions): Promise<ManagedSession> {
     const sessionKey = buildSessionKey(options.agent, options.sessionName);
     const existing = this.sessions.get(sessionKey);
+    if (existing && options.groupId && existing.record.groupId !== options.groupId) {
+      throw new Error(t("taskSessionMismatch"));
+    }
     if (existing && existing.record.status !== "closed" && existing.record.status !== "error") {
       if (options.parentSessionKey && !existing.record.parentSessionKey) {
         existing.record.parentSessionKey = options.parentSessionKey;
@@ -792,6 +810,15 @@ export class AcpPool extends EventEmitter {
     } finally {
       this.startingSessions.delete(sessionKey);
     }
+  }
+
+  private workbenchGuide(record: SessionRecord): string {
+    const list = this.modelAllowlist?.(record.groupId);
+    const guide = buildHubWorkbenchGuide(record.role);
+    return list
+      ? guide + "This task permits only these agent and model ID pairs, including delegation and reviews: " +
+        JSON.stringify(list) + "\n\n"
+      : guide;
   }
 
   /**
@@ -828,7 +855,7 @@ export class AcpPool extends EventEmitter {
       resources = true;
     }
     if (options.injectPeerMcp) {
-      const guide = buildHubWorkbenchGuide(record.role);
+      const guide = this.workbenchGuide(record);
       text = `${guide}${text}`;
       injectedTokens += estimateTokens(guide);
     }
@@ -942,6 +969,7 @@ export class AcpPool extends EventEmitter {
       });
     });
 
+    const updates = new TurnUpdates(clientApp, record);
     const conn = clientApp.connect(stream);
 
     child.once("exit", (code, signal) => {
@@ -977,62 +1005,47 @@ export class AcpPool extends EventEmitter {
       const extraDirs = initResp.agentCapabilities?.sessionCapabilities?.additionalDirectories
         ? (this.extraDirsResolver?.(record.groupId) ?? []).filter((dir) => path.resolve(dir) !== sessionCwd)
         : [];
-      const startSession = (systemPromptText?: string): Promise<acp.ActiveSession> => {
-        const builder =
-          systemPromptText || extraDirs.length > 0
-            ? conn.agent.buildSession({
-                cwd: sessionCwd,
-                mcpServers: [],
-                ...(extraDirs.length > 0 ? { additionalDirectories: extraDirs } : {}),
-                ...(systemPromptText
-                  ? {
-                      systemPrompt: {
-                        mode: "append" as const,
-                        content: [{ type: "text" as const, text: systemPromptText }],
-                      },
-                    }
-                  : {}),
-              })
-            : conn.agent.buildSession(sessionCwd);
-        if (options.injectPeerMcp && this.hubUrl) {
-          const mcpLaunch = resolvePeerMcpLaunch({
-            hubUrl: this.hubUrl,
-            callerAgent: options.agent,
-            callerSession: sessionKey,
-            depth: options.callDepth,
-            groupId: record.groupId,
-            token: this.peerTokenIssuer?.({
-              sessionKey,
-              agent: options.agent,
-              groupId: record.groupId,
-              depth: options.callDepth,
-            }),
-          });
-          builder.withMcpServer({
-            name: "agent-hub-peers",
-            command: mcpLaunch.command,
-            args: mcpLaunch.args,
-            env: [],
-          });
-          // Shared servers ride along with the workbench tools; throwaway sessions (no peer
-          // MCP) get neither.
-          const caps = initResp.agentCapabilities as { mcpCapabilities?: { http?: boolean } } | undefined;
-          try {
-            for (const server of this.sharedMcpResolver?.({
-              agent: options.agent,
-              role: record.role,
-              cwd: options.baseCwd,
-              httpSupported: Boolean(caps?.mcpCapabilities?.http),
-            }) ?? []) {
-              builder.withMcpServer(server as never);
-            }
-          } catch {
-            // A broken shared-server list must not stop the session from starting.
-          }
-        }
-        return builder.start();
+      const request: acp.NewSessionRequest = {
+        cwd: sessionCwd,
+        mcpServers: [],
+        ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}),
       };
-
+      if (options.injectPeerMcp && this.hubUrl) {
+        const mcpLaunch = resolvePeerMcpLaunch({
+          hubUrl: this.hubUrl,
+          callerAgent: options.agent,
+          callerSession: sessionKey,
+          depth: options.callDepth,
+          groupId: record.groupId,
+          token: this.peerTokenIssuer?.({
+            sessionKey,
+            agent: options.agent,
+            groupId: record.groupId,
+            depth: options.callDepth,
+          }),
+        });
+        request.mcpServers.push({
+          name: "agent-hub-peers",
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+          env: [],
+        });
+        // Shared servers ride along with the workbench tools; throwaway sessions (no peer
+        // MCP) get neither.
+        const caps = initResp.agentCapabilities as { mcpCapabilities?: { http?: boolean } } | undefined;
+        try {
+          for (const server of this.sharedMcpResolver?.({
+            agent: options.agent,
+            role: record.role,
+            cwd: options.baseCwd,
+            httpSupported: Boolean(caps?.mcpCapabilities?.http),
+          }) ?? []) {
+            request.mcpServers.push(server as acp.McpServer);
+          }
+        } catch {
+          // A broken shared-server list must not stop the session from starting.
+        }
+      }
       // Hub rules and the workbench guide go through session/new systemPrompt when the adapter
       // advertises it, keeping the first user message clean (slash commands, prompt caching).
       // Otherwise runTurn prepends them to the first prompt.
@@ -1042,32 +1055,26 @@ export class AcpPool extends EventEmitter {
           ? this.buildSystemInjection(options, record)
           : undefined;
 
-      let activeSession: acp.ActiveSession;
-      let viaSystemPrompt = false;
       if (systemInjection?.text) {
-        try {
-          activeSession = await startSession(systemInjection.text);
-          viaSystemPrompt = true;
-        } catch (err) {
-          if (this.cancelledStarting.has(sessionKey)) {
-            throw err;
-          }
-          stderrTail.push(
-            `[system-prompt-fallback] ${err instanceof Error ? err.message : String(err)}`,
-          );
-          activeSession = await startSession();
-        }
-      } else {
-        activeSession = await startSession();
+        request.systemPrompt = { mode: "append", content: [{ type: "text", text: systemInjection.text }] };
       }
-      if (this.cancelledStarting.has(sessionKey)) {
-        throw new Error("SESSION_CANCELLED_BY_USER");
-      }
+      const previous = options.previous;
+      const opened = await openAcpSession(
+        conn, initResp.agentCapabilities, request, recoverableId(previous, record),
+        () => this.cancelledStarting.has(sessionKey),
+      );
+      if (this.cancelledStarting.has(sessionKey)) throw new Error("SESSION_CANCELLED_BY_USER");
+      const restored = opened.mode !== "new";
+      const viaSystemPrompt = Boolean(request.systemPrompt && !opened.prefixInstead);
       record.promptInjection = viaSystemPrompt ? "system" : "prefix";
-      if (viaSystemPrompt && systemInjection) {
+      if (restored && previous) {
+        if (previous.tokenTotals) record.tokenTotals = { ...previous.tokenTotals };
+        if (previous.contextBreakdown) record.contextBreakdown = { ...previous.contextBreakdown };
+        record.availableCommands = previous.availableCommands;
+      } else if (viaSystemPrompt && systemInjection) {
         record.contextBreakdown = systemInjection.breakdown;
       }
-      record.acpSessionId = activeSession.sessionId;
+      record.acpSessionId = opened.response.sessionId;
       record.status = "idle";
       record.updatedAt = Date.now();
 
@@ -1075,7 +1082,8 @@ export class AcpPool extends EventEmitter {
         record,
         child,
         conn,
-        activeSession,
+        updates,
+        firstTurn: restored ? "restored" : "new",
         queue: Promise.resolve(),
         stderrTail,
         initializeCapabilities: initResp.agentCapabilities,
@@ -1089,7 +1097,7 @@ export class AcpPool extends EventEmitter {
 
       const initialCatalog = extractModelCatalogFromNewSession(
         options.agent,
-        activeSession.newSessionResponse,
+        opened.response,
       );
       this.syncCatalogToManaged(managed, initialCatalog, true);
 
@@ -1217,11 +1225,15 @@ export class AcpPool extends EventEmitter {
    * Queues and executes a prompt turn on the target agent session.
    */
   async runTurn(options: RunTurnOptions): Promise<RunTurnResult> {
+    const list = options.groupId ? this.modelAllowlist?.(options.groupId) : undefined;
+    checkModelCommand(list, options.rawUserPrompt ?? options.prompt);
+    const requested = resolveTaskModel(list, options.agent, options.model);
     this.claimWarmSession(buildSessionKey(options.agent, options.sessionName));
     const managed = await this.ensureSession(toEnsureSessionOptions(options));
 
     const executeTurn = async (): Promise<RunTurnResult> => {
-      const wantModel = options.model?.trim();
+      if (options.groupId && managed.record.groupId !== options.groupId) throw new Error(t("taskSessionMismatch"));
+      const wantModel = requested;
       const wantEffort = options.effort?.trim();
       if (
         (wantModel && wantModel !== managed.record.currentModelId) ||
@@ -1230,6 +1242,8 @@ export class AcpPool extends EventEmitter {
         await this.applySessionSelection(managed, wantModel, wantEffort);
       }
 
+      this.confirmModel(managed, wantModel);
+
       if (!managed.record.contextBreakdown) {
         managed.record.contextBreakdown = createEmptyContextBreakdown();
       }
@@ -1237,10 +1251,12 @@ export class AcpPool extends EventEmitter {
         managed.record.tokenTotals = createEmptyUsageTotals();
       }
 
-      let effectivePrompt = options.prompt;
+      const prepared = options.preparePrompt?.(managed.firstTurn) ?? options;
+      const handoffTokens = prepared.handoffTokens ?? 0;
+      let effectivePrompt = prepared.prompt;
       // Rules already sent via systemPrompt still count toward the first turn's injected tokens.
       let turnInjectedTokens =
-        (options.handoffTokens ?? 0) + managed.pendingSystemInjectedTokens;
+        handoffTokens + managed.pendingSystemInjectedTokens;
       managed.pendingSystemInjectedTokens = 0;
       const shouldInject = options.injectSharedResources ?? Boolean(options.role);
 
@@ -1264,7 +1280,7 @@ export class AcpPool extends EventEmitter {
       }
 
       if (!managed.workbenchGuideInjected && (options.injectPeerMcp ?? true)) {
-        const guide = buildHubWorkbenchGuide(managed.record.role);
+        const guide = this.workbenchGuide(managed.record);
         effectivePrompt = `${guide}${effectivePrompt}`;
         turnInjectedTokens += estimateTokens(guide);
         managed.workbenchGuideInjected = true;
@@ -1297,7 +1313,7 @@ export class AcpPool extends EventEmitter {
         promptPayload = `${effectivePrompt}\n\n<attached_images>\nThe user attached ${attachedImages.length} local image file(s). Read/inspect these file paths directly:\n${imgLines.join("\n")}\n</attached_images>`;
       }
 
-      managed.record.contextBreakdown.handoffTokens += options.handoffTokens ?? 0;
+      managed.record.contextBreakdown.handoffTokens += handoffTokens;
       managed.record.contextBreakdown.userPromptsTokens += estimateTokens(
         options.rawUserPrompt ?? options.prompt,
       );
@@ -1317,19 +1333,8 @@ export class AcpPool extends EventEmitter {
       let latestModelId: string | undefined;
       const peerToolsCalled: string[] = [];
 
-      const promptPromise = managed.activeSession.prompt(promptPayload);
-      // Prevent unhandled rejection if draining loop throws first
-      void promptPromise.catch(() => {});
-
       try {
-        let stopReason = "end_turn";
-        for (;;) {
-          const msg = await managed.activeSession.nextUpdate();
-          if (msg.kind === "stop") {
-            stopReason = msg.stopReason;
-            break;
-          }
-          const update = msg.update;
+        const promptResp = await managed.updates.prompt(managed.conn, promptPayload, (update) => {
           if (OUTPUT_UPDATES.has(update.sessionUpdate)) {
             producedOutput = true;
           }
@@ -1492,7 +1497,8 @@ export class AcpPool extends EventEmitter {
               });
             }
           }
-        }
+        }, () => this.confirmModel(managed, wantModel));
+        const stopReason = promptResp.stopReason;
 
         // An agent whose model or login is not usable often just ends the turn: no text, no
         // thought, no tool call, no error. Recording that as a finished reply hides the failure,
@@ -1500,16 +1506,6 @@ export class AcpPool extends EventEmitter {
         const userPrompt = (options.rawUserPrompt ?? options.prompt).trimStart();
         if (stopReason === "end_turn" && !producedOutput && !userPrompt.startsWith("/")) {
           throw new EmptyTurnError(t("agentProducedNoOutput", managed.record.agent));
-        }
-
-        let promptResp: acp.PromptResponse | undefined;
-        try {
-          promptResp = await Promise.race([
-            promptPromise,
-            new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 500)),
-          ]);
-        } catch {
-          promptResp = undefined;
         }
 
         const turnUsage = buildTurnUsage({
@@ -1527,6 +1523,7 @@ export class AcpPool extends EventEmitter {
           outputText + thoughtText,
         );
         const totals = managed.record.tokenTotals;
+        managed.firstTurn = "live";
         totals.turns += 1;
         totals.inputTokens += turnUsage.inputTokens;
         totals.outputTokens += turnUsage.outputTokens;
@@ -1559,6 +1556,7 @@ export class AcpPool extends EventEmitter {
           peerToolsCalled,
           usage: turnUsage,
           injectedTokens: turnInjectedTokens,
+          handoffTokens,
         };
       } catch (err) {
         // After an empty turn the process is still healthy and the conversation intact, so the
@@ -1616,11 +1614,6 @@ export class AcpPool extends EventEmitter {
     this.warmUnused.delete(sessionKey);
     managed.record.status = "closed";
     managed.record.updatedAt = Date.now();
-    try {
-      managed.activeSession.dispose();
-    } catch {
-      // ignore
-    }
     try {
       managed.conn.close();
     } catch {

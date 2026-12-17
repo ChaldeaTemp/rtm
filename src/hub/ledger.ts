@@ -36,10 +36,7 @@ export class ThreadLedger {
     return { turns: this.turns.map((t) => ({ ...t })), nextTurnId: this.nextTurnId };
   }
 
-  /**
-   * Rebuilds a ledger from saved turns. Nothing is marked as synced: every session is new
-   * after a restart, so the next turn hands the history to whichever agent leads.
-   */
+  /** The next session handshake determines which turns an agent has seen. */
   static fromState(state: { turns: LedgerTurn[]; nextTurnId: number }): ThreadLedger {
     const ledger = new ThreadLedger();
     ledger.turns = state.turns.map((t) => ({ ...t, peerCallsSummary: [...(t.peerCallsSummary ?? [])] }));
@@ -145,6 +142,12 @@ export class ThreadLedger {
       handoffTokens: estimateTokens(fullBlock),
       missedTurnsCount: missedTurns.length,
     };
+  }
+
+  /** Only turns handled by other leads since this session last ran still need handing over. */
+  resumeAgent(agent: AgentId): void {
+    const last = this.turns.findLast((turn) => turn.leadAgent === agent);
+    if (last) this.lastSyncedTurnByAgent.set(agent, last.turnId);
   }
 
   /**

@@ -293,9 +293,22 @@ export class HubStateStore {
     this.schedule();
   }
 
+  private finishing = false;
+
+  /** Drain writes before the final snapshot. Teardown events must not overwrite it. */
+  async finish(): Promise<void> {
+    this.finishing = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    await this.writingPromise;
+    this.flush();
+  }
+
   /** Called after any change; many calls in a row cost one async write. */
   schedule(): void {
-    if (this.timer) return;
+    if (this.finishing || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.flushAsync();

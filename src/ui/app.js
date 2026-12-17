@@ -1,3 +1,4 @@
+import { chooseTaskModels, modelLimitLabel, modelOptionsForLead, modelsForTask } from "./task-models.js";
 import {
   apiFetch, displayMessageSender, displayMessageText, displayTaskTitle, getLanguagePreference, getLocale,
   localizeDocument, setLanguagePreference, th, t,
@@ -305,6 +306,13 @@ function renderLeadBadge(group) {
   applyAgentColorVar(badge, lead);
   badge.textContent = agentName(lead);
   els.leadSwitcher.appendChild(badge);
+  if (group.modelAllowlist) {
+    const limit = document.createElement("span");
+    limit.className = "task-limit-badge";
+    limit.textContent = modelLimitLabel(group.modelAllowlist);
+    limit.title = Object.entries(group.modelAllowlist).map(([agent, ids]) => agentName(agent) + " · " + ids.join(", ")).join("\n");
+    els.leadSwitcher.append(limit);
+  }
   els.leadSwitcher.title = t("leadsThisTaskToSwitchLeadsAsk", agentName(lead));
 }
 
@@ -1633,16 +1641,17 @@ function renderModelSelectorBar() {
   els.modelSelect.innerHTML = "";
 
   const agentMeta = (STATE.agents || []).find((a) => a.agent === targetAgent);
-  const models = Array.isArray(catalog?.models) ? catalog.models : [];
+  const models = modelsForTask(group, targetAgent, catalog);
+  if (group?.modelAllowlist && !models.some(m => m.id === selectedModel)) selectedModel = models[0]?.id ?? "";
 
-  if (!isSubTarget) {
+  if (!isSubTarget && !group?.modelAllowlist) {
     const defOpt = document.createElement("option");
     defOpt.value = "";
     const autoHint = agentMeta?.defaultModel || catalog?.currentModelId || t("useCliDefault");
     defOpt.textContent =
       isProbing && models.length === 0 ? t("loadingModels") : t("default", autoHint);
     els.modelSelect.appendChild(defOpt);
-  } else if (models.length === 0) {
+  } else if (models.length === 0 && !group?.modelAllowlist) {
     const singleOpt = document.createElement("option");
     singleOpt.value = selectedModel || "";
     singleOpt.textContent = selectedModel || (isProbing ? t("loadingModels") : t("defaultModel"));
@@ -4317,6 +4326,15 @@ els.cancelNewTaskBtn.onclick = () => {
   els.newTaskPopover.hidden = true;
 };
 
+let newTaskModels;
+const newTaskModelsButton = document.getElementById("newTaskModels");
+function setNewTaskModels(options) {
+  newTaskModels = options;
+  newTaskModelsButton.textContent = modelLimitLabel(options?.modelAllowlist);
+  newTaskModelsButton.classList.toggle("is-limited", Boolean(options));
+}
+newTaskModelsButton.onclick = () => chooseTaskModels(STATE.newTaskLead, newTaskModels, setNewTaskModels);
+
 els.newTaskPopover.onsubmit = async (e) => {
   e.preventDefault();
   const title = els.newTaskTitleInput.value.trim();
@@ -4328,7 +4346,15 @@ els.newTaskPopover.onsubmit = async (e) => {
         .map((d) => d.trim())
         .filter(Boolean)
     : [];
+  let selection;
+  try {
+    selection = modelOptionsForLead(newTaskModels, STATE.newTaskLead);
+  } catch {
+    newTaskModelsButton.click();
+    return;
+  }
   const created = await createTaskGroup({
+    ...selection,
     title: title || undefined,
     leadAgent: STATE.newTaskLead,
     cwd: cwd || undefined,
@@ -4336,6 +4362,7 @@ els.newTaskPopover.onsubmit = async (e) => {
   });
   // 目录写错时保留表单内容，改完再提交
   if (created === false) return;
+  setNewTaskModels(undefined);
   els.newTaskTitleInput.value = "";
   if (els.newTaskCwdInput) els.newTaskCwdInput.value = "";
   if (extraInput) extraInput.value = "";

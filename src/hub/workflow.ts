@@ -100,6 +100,7 @@ export interface WorkflowDeps {
   /** Stops whatever is running in a sub-session. */
   cancel(sessionKey: string): void;
   isKnownAgent(agent: string): boolean;
+  validateModel?(groupId: string, agent: AgentId, model?: string): void;
   /** Called after every change so the hub can broadcast it. */
   onChange(workflow: WorkflowRecord): void;
 }
@@ -216,6 +217,8 @@ export class WorkflowManager {
     });
 
     for (const step of steps) {
+      this.deps.validateModel?.(groupId, step.agent, step.model);
+      if (step.review) this.deps.validateModel?.(groupId, step.review.agent, step.review.model);
       for (const dep of step.dependsOn) {
         if (dep === step.id || !seen.has(dep)) {
           throw new Error(t("stepDependsOnMissingStep", step.id, dep));

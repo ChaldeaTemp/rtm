@@ -1,6 +1,18 @@
 // Keep parameter placeholders such as {1} in both translations. They may be reordered.
 /** @type {Record<string, [string, string]>} */
 export const messages = {
+  taskModels: ["任务模型白名单", "Task model allowlist"],
+  taskModelsOff: ["可用模型 · 沿用全局设置", "Models · Global settings"],
+  taskModelsCount: ["已限定 {1} 个模型", "{1} allowed models"],
+  taskModelsHint: ["仅勾选的模型可用于主会话、子会话、工作流和评审。创建后清单固定。", "Only checked models can lead, assist, run or review steps. The list is fixed at creation."],
+  taskModelsMissing: ["请为主导 Agent {1} 至少勾选一个模型。", "Select at least one model for the lead agent {1}."],
+  taskModelsPrimary: ["主会话起始模型", "Starting model for the lead"],
+  taskModelsDiscover: ["获取模型", "Load models"],
+  taskModelsEmpty: ["未获取到模型，请检查 Agent 配置或登录状态。", "No models found. Check the agent setup and sign-in."],
+  taskModelsReset: ["沿用全局设置", "Use global settings"],
+  taskModelsApply: ["应用白名单", "Apply allowlist"],
+  taskModelsLead: ["主导", "Lead"],
+  taskModelsBatch: ["本次发布的所有任务使用相同的白名单。", "The allowlist applies to all tasks in this batch."],
   archivedConversationTitle: ["此任务没有对话记录", "No conversation in this archived task"],
   archivedConversationHint: ["可以查看工作流或导出记录，恢复任务后继续交流。", "Review its workflow or export the record. Restore the task to start a conversation."],
   taskReference: ["任务编号", "Task ID"],

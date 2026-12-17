@@ -868,7 +868,7 @@ body.dark .board-card-btn.is-warning {
 }
 
 .board-simple .board-publisher:not(:has(.board-more-options[open])) :is(.board-add-item-btn, .board-cwd-group, .board-more-options),
-.board-simple :is(.board-more-summary, .board-option-lead) {
+.board-simple .board-more-summary {
   display: none;
 }
 

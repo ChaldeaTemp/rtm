@@ -1,3 +1,4 @@
+import { modelsForTask } from "./task-models.js";
 import { apiFetch, displayTaskTitle, getLocale, th, t } from "./i18n.js";
 
 // Shared Resources & Context/Token Telemetry Stage Panels
@@ -1406,7 +1407,7 @@ function wfRenderEffortOptionsHtml(selectedVal) {
     seen.add(opt);
     html += `<option value="${opt}" ${selectedVal === opt ? "selected" : ""}>${opt}</option>`;
   }
-  if (selectedVal && !seen.has(selectedVal)) {
+  if (!group?.modelAllowlist && selectedVal && !seen.has(selectedVal)) {
     html += `<option value="${esc(selectedVal)}" selected>${esc(selectedVal)}</option>`;
   }
   return html;
@@ -1416,7 +1417,8 @@ function wfRenderModelOptionsHtml(agentId, selectedVal) {
   const esc = app.escapeHtml;
   let html = `<option value="">${th("wfModelDefault")}</option>`;
   const catalog = wfGetAgentModelCatalog(agentId);
-  const models = Array.isArray(catalog?.models) ? catalog.models : [];
+  const group = app.STATE.taskGroups.get(app.STATE.activeGroupId);
+  const models = modelsForTask(group, agentId, catalog);
   const seen = new Set();
   for (const m of models) {
     if (!m?.id || seen.has(m.id)) continue;
@@ -1914,7 +1916,7 @@ function renderWorkflowPanel() {
   const unfinishedCount = serverSteps.filter((s) => s.status !== "completed").length;
   const canResume = server.status === "failed" && unfinishedCount > 0 && unfinishedCount < serverSteps.length;
   const draft = wfDraft(groupId);
-  const agents = app.getEnabledAgents();
+  const agents = app.getEnabledAgents().filter(a => !group.modelAllowlist || group.modelAllowlist[a.agent]?.length);
 
   // 浮窗里打字不触发重绘；只有结构或状态变了才重建
   const signature = [

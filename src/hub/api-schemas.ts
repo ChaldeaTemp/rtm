@@ -69,10 +69,16 @@ export const ChatBodySchema = z
     },
   );
 
+export const ModelAllowlistSchema = z.record(
+  z.string().regex(/^[a-z0-9][a-z0-9._-]*$/),
+  z.array(z.string().trim().min(1)).min(1).transform((ids) => [...new Set(ids)]),
+).refine((list) => Object.keys(list).length > 0, { message: t("taskModelsRequired") });
+
 export const CreateGroupBodySchema = z.object({
   title: z.string().optional(),
   leadAgent: AgentIdSchema.optional(),
   leadModel: z.string().optional(),
+  modelAllowlist: ModelAllowlistSchema.optional(),
   leadEffort: z.string().optional(),
   cwd: z.string().optional(),
   extraDirs: z.array(z.string()).max(8).optional(),
@@ -106,6 +112,7 @@ export const PublishBoardBodySchema = z.object({
         title: z.string().optional(),
         leadAgent: AgentIdSchema.optional(),
         leadModel: z.string().optional(),
+        modelAllowlist: ModelAllowlistSchema.optional(),
         leadEffort: z.string().optional(),
         cwd: z.string().optional(),
         extraDirs: z.array(z.string()).max(8).optional(),

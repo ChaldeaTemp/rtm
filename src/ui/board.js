@@ -1,3 +1,4 @@
+import { chooseTaskModels, modelLimitLabel, modelOptionsForLead } from "./task-models.js";
 import { apiFetch, displayTaskTitle, getLocale, t, th } from "./i18n.js";
 import { createClassicBoard } from "./board-classic.js";
 import { createRoundtableBoard } from "./board-roundtable.js";
@@ -10,6 +11,7 @@ const BOARD_STATE = {
   cwd: "",
   cwdTouched: false,
   leadAgent: "",
+  models: undefined,
   leadTouched: false,
   common: "",
   confirmedOpen: false,
@@ -248,7 +250,7 @@ function renderLeadAgentPicker() {
     const btn = document.createElement("button");
     btn.type = "button";
     const active = agentId === BOARD_STATE.leadAgent;
-    btn.className = `agent-chip ${active ? "active" : ""}`;
+    btn.className = `agent-chip popover-agent-opt ${active ? "active" : ""}`;
     btn.dataset.agent = agentId;
     getApp().applyAgentColorVar?.(btn, agentId);
     const label = getApp().agentName?.(agentId) || item.label || item.name || agentId;
@@ -294,9 +296,7 @@ async function handlePublish() {
   if (BOARD_STATE.submitting) return;
   const cwd = (dom.cwdInput ? dom.cwdInput.value : BOARD_STATE.cwd).trim();
   BOARD_STATE.cwd = cwd;
-  const leadAgent = dom.screen.classList.contains("board-simple")
-    ? resolveDefaultLead(getHubState())
-    : BOARD_STATE.leadAgent || resolveDefaultLead(getHubState());
+  const leadAgent = BOARD_STATE.leadAgent || resolveDefaultLead(getHubState());
   const common = (dom.commonInput ? dom.commonInput.value : BOARD_STATE.common).trim();
   BOARD_STATE.common = common;
 
@@ -320,7 +320,9 @@ async function handlePublish() {
 
   let published = null;
   try {
+    const selection = modelOptionsForLead(BOARD_STATE.models, leadAgent);
     const items = nonEmptyBriefs.map((brief) => ({
+      ...selection,
       brief,
       cwd: cwd || undefined,
       leadAgent: leadAgent || undefined,
@@ -338,6 +340,7 @@ async function handlePublish() {
       throw new Error(data?.error || `HTTP ${res.status}`);
     }
 
+    BOARD_STATE.models = undefined;
     // Reset drafts on success while preserving chosen cwd and leadAgent
     BOARD_STATE.drafts = [{ id: nextDraftId++, text: "" }];
     BOARD_STATE.common = "";
@@ -1024,6 +1027,9 @@ function renderPublisherStaticLabels() {
   }
   if (dom.moreSummary) dom.moreSummary.textContent = t("boardMoreOptions");
   if (dom.leadLabel) dom.leadLabel.textContent = t("lead");
+  dom.taskModels.textContent = modelLimitLabel(BOARD_STATE.models?.modelAllowlist);
+  dom.taskModels.classList.toggle("is-limited", Boolean(BOARD_STATE.models));
+  dom.taskModels.disabled = BOARD_STATE.submitting;
   if (dom.commonLabel) dom.commonLabel.textContent = t("boardSharedInstructions");
   if (dom.commonInput) {
     dom.commonInput.placeholder = t("boardSharedPlaceholder");
@@ -1031,7 +1037,7 @@ function renderPublisherStaticLabels() {
   }
   dom.publishPath.textContent = BOARD_STATE.cwd || t("defaultWorkingDirectoryOptional");
   dom.publishPath.title = BOARD_STATE.cwd;
-  dom.publishOptions.textContent = t("boardBatchOptions");
+  dom.publishOptions.textContent = BOARD_STATE.models ? modelLimitLabel(BOARD_STATE.models.modelAllowlist) : t("boardBatchOptions");
   dom.publishOptions.setAttribute("aria-expanded", String(dom.moreDetails.open));
   updatePublishButtonLabel();
   updateErrorBanner();
@@ -1206,7 +1212,8 @@ function mountBoardScreen() {
           <div class="board-more-body">
             <div class="board-option-field board-option-lead">
               <span id="boardLeadLabel" class="board-option-label"></span>
-              <div id="boardLeadChips" class="agent-chips"></div>
+              <div id="boardLeadChips" class="agent-chips popover-agents"></div>
+              <button type="button" class="alma-btn alma-btn-outline alma-btn-sm task-models-button" id="boardTaskModels"></button>
             </div>
             <div class="board-option-field board-option-shared">
               <label id="boardCommonLabel" class="board-option-label" for="boardCommonInput"></label>
@@ -1249,6 +1256,13 @@ function mountBoardScreen() {
   dom.moreSummary = screen.querySelector("#boardMoreSummary");
   dom.leadLabel = screen.querySelector("#boardLeadLabel");
   dom.leadChips = screen.querySelector("#boardLeadChips");
+  dom.taskModels = screen.querySelector("#boardTaskModels");
+  dom.taskModels.onclick = () => {
+    chooseTaskModels(BOARD_STATE.leadAgent || resolveDefaultLead(getHubState()), BOARD_STATE.models, (options) => {
+      BOARD_STATE.models = options;
+      renderPublisherStaticLabels();
+    }, true);
+  };
   dom.commonLabel = screen.querySelector("#boardCommonLabel");
   dom.commonInput = screen.querySelector("#boardCommonInput");
   dom.columnsWrap = screen.querySelector("#boardColumnsWrap");
