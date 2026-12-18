@@ -78,7 +78,7 @@ import {
 import { installDataDir } from "./data-dir.js";
 import { RUNTIME_FILE, readRuntimeFile, type RuntimeFileInfo } from "./runtime-file.js";
 import { buildLeadTaskState, buildSubSessionRecap, editedFilesOfMessage } from "./session-resume.js";
-import { readWorkspacePreview } from "./workspace-preview.js";
+import { readWorkspacePreview, revealWorkspaceFile } from "./workspace-preview.js";
 import { buildArtifactHtmlDocument } from "./artifact-html.js";
 import {
   MAX_SINGLE_IMAGE_BYTES,
@@ -5231,7 +5231,8 @@ export class AgentHubServer {
         return;
       }
 
-      if (method === "GET" && pathname === "/api/workspace/preview") {
+      const revealFile = method === "POST" && pathname === "/api/workspace/reveal";
+      if (revealFile || (method === "GET" && pathname === "/api/workspace/preview")) {
         const group = this.groups.get(reqUrl.searchParams.get("groupId") || "");
         if (!group || caller?.role !== "ui") throw new Error("无效的任务");
         const key = reqUrl.searchParams.get("sessionKey");
@@ -5241,7 +5242,13 @@ export class AgentHubServer {
         const requested = reqUrl.searchParams.get("path") || "";
         const attachment = [...this.messages.values()].some(m => m.groupId === group.groupId &&
           m.files?.some(f => f.localPath === requested));
-        const file = await readWorkspacePreview(attachment ? [path.join(UPLOADS_DIR, "files")] : roots, requested, attachment);
+        const allowed = attachment ? [path.join(UPLOADS_DIR, "files")] : roots;
+        if (revealFile) {
+          await revealWorkspaceFile(allowed, requested, attachment);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        const file = await readWorkspacePreview(allowed, requested, attachment);
         sendJson(res, 200, {ok: true, ...file});
         return;
       }

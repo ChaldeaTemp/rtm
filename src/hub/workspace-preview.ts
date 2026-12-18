@@ -1,10 +1,11 @@
 import path from "node:path";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 // Only the UI can read a regular file under the task's existing roots. Reject
 // remote paths and junction escapes before reading. Never serve executable HTML.
-export async function readWorkspacePreview(roots: string[], requested: string, attachment = false) {
+async function resolveWorkspaceFile(roots: string[], requested: string, attachment: boolean) {
   const clean = (p: string) => {
     if (!p || p.includes("\0") || /^[\\/]{2}/.test(p) || (process.platform === "win32" && p.replace(/^[a-z]:/i, "").includes(":")))
       throw new Error("不支持该文件路径");
@@ -26,6 +27,25 @@ export async function readWorkspacePreview(roots: string[], requested: string, a
   if (!real || (!attachment && /(?:^|[\\/])(?:\.git|\.rtm|\.ssh|\.env(?:\..*)?|\.npmrc|[^/\\]+\.(?:key|pem|pfx))(?:$|[\\/])/i.test(real)))
     throw new Error("文件超出任务目录或受保护");
   if (!(await fs.stat(real)).isFile()) throw new Error("只能预览普通文件");
+  return real;
+}
+
+export async function revealWorkspaceFile(roots: string[], requested: string, attachment = false) {
+  const real = await resolveWorkspaceFile(roots, requested, attachment);
+  // Explorer expects /select,"path" as a single switch. Never run the file or use a shell.
+  const win = process.platform === "win32";
+  const mac = process.platform === "darwin";
+  const command = win ? path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe") : mac ? "open" : "xdg-open";
+  const args = win ? ['/select,"' + real + '"'] : mac ? ["-R", real] : [path.dirname(real)];
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, { stdio: "ignore", windowsVerbatimArguments: win });
+    child.once("error", reject);
+    child.once("spawn", () => { child.unref(); resolve(); });
+  });
+}
+
+export async function readWorkspacePreview(roots: string[], requested: string, attachment = false) {
+  const real = await resolveWorkspaceFile(roots, requested, attachment);
   const file = await fs.open(real, "r");
   try {
     const max = 2 * 1024 * 1024;

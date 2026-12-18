@@ -29,8 +29,12 @@
 button.workspace-link{font:inherit;background:none;padding:0;cursor:pointer;display:inline;border:0;color:var(--accent);text-decoration:underline;text-underline-offset:3px;text-align:inherit;overflow-wrap:anywhere}
 .rtm-reader{background:var(--bg);color:var(--ink);border:1px solid var(--line-strong);width:min(960px,94vw);padding:0;max-height:90vh}
 .rtm-reader::backdrop{background:#18202266}
-.rtm-reader header{padding:12px 18px;display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--line)}
-.rtm-reader header strong{font:13px var(--mono);flex:1;overflow-wrap:anywhere}
+.rtm-reader header{padding:12px 18px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid var(--line)}
+.rtm-reader header strong{font:13px var(--mono);flex:1 1 150px;overflow-wrap:anywhere}
+.rtm-reader [role="status"]{padding:8px 18px;overflow-wrap:anywhere}
+.rtm-reader header button:hover{border-color:currentColor}
+.rtm-reader header button:disabled{opacity:.6;cursor:wait}
+@media(max-width:560px){.rtm-reader header strong{flex-basis:100%}.rtm-reader header button:last-child{margin-left:auto}}
 .rtm-reader header button{background:none;border:1px solid var(--line);color:var(--ink);cursor:pointer;padding:6px 12px}
 .rtm-reader article{padding:16px 3vw;overflow:auto;max-height:75vh;font:15px/1.8 var(--ui);overflow-wrap:anywhere}
 .rtm-reader article img{max-width:100%}

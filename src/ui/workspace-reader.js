@@ -67,14 +67,29 @@ export async function previewFile(raw, sessionKey, groupId=window.HUB_APP.STATE.
   const path = clean(raw);
   const dialog = document.createElement("dialog");
   dialog.className="rtm-reader";
-  dialog.innerHTML='<header><strong></strong><button type="button"></button><button type="button" autofocus>×</button></header><article class="markdown-body"></article>';
-  const [copy,close]=dialog.querySelectorAll("button");
+  dialog.innerHTML='<header><strong></strong><button type="button"></button><button type="button"></button><button type="button" autofocus>×</button></header><div role="status" hidden></div><article class="markdown-body"></article>';
+  const [copy,reveal,close]=dialog.querySelectorAll("button");
   const body=dialog.querySelector("article");
   dialog.querySelector("strong").textContent=path;
   copy.textContent=tr("复制路径","Copy path");
   copy.onclick=async()=>{await navigator.clipboard.writeText(path);copy.textContent="✓"};
   close.onclick=()=>dialog.close();
   const ctl=new AbortController();
+  const query=new URLSearchParams({groupId,sessionKey:sessionKey||"",path});
+  const notice=dialog.querySelector('[role="status"]');
+  reveal.textContent=tr("在文件夹中显示","Show in folder");
+  reveal.onclick=async()=>{
+    reveal.disabled=true;
+    notice.hidden=true;
+    try {
+      const r=await apiFetch("/api/workspace/reveal?"+query,{method:"POST",signal:ctl.signal});
+      const result=await r.json();
+      if (!r.ok||!result.ok) throw new Error(result.error||r.statusText);
+    } catch (err) {
+      notice.textContent=tr("无法打开所在目录 · ","Cannot open folder · ")+err.message;
+      notice.hidden=false;
+    } finally { reveal.disabled=false; }
+  };
   dialog.onclose=()=>{ctl.abort();dialog.remove()};
   dialog.onkeydown=e=>e.stopPropagation();
   dialog.addEventListener("click",e=>{
@@ -89,7 +104,7 @@ export async function previewFile(raw, sessionKey, groupId=window.HUB_APP.STATE.
   dialog.showModal();
   body.textContent=tr("读取中…","Loading…");
   try{
-    const r=await apiFetch("/api/workspace/preview?"+new URLSearchParams({groupId,sessionKey:sessionKey||"",path}),{signal:ctl.signal});
+    const r=await apiFetch("/api/workspace/preview?"+query,{signal:ctl.signal});
     const file=await r.json();
     if (!r.ok||!file.ok) throw new Error(file.error||r.statusText);
     if (file.image) {
