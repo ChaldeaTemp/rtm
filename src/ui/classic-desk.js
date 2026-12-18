@@ -3,7 +3,58 @@ import {project,tr,esc,statusLabel} from "./terminal-flow.js";
 import {icon} from "./terminal-icons.js";
 import {delegateLabel,editDelegates} from "./delegates.js";
 
-let requests,requestAnchor;
+let requests,requestAnchor,returnTo;
+const toolNames=()=>({flow:t("workflow"),usage:t("usage"),files:tr("文件与产物","Files and artifacts")});
+function toolButtons(){
+  return Object.entries(toolNames()).map(([id,title])=>control(id,
+    icon({flow:"sitemap",usage:"chart-bar",files:"book"}[id])+"<span>"+esc(title)+"</span>",title)).join("");
+}
+// Keep a single instance of each tool so draft edits, event handlers and scroll containers survive.
+function hideTool(){
+  if(!returnTo)return;
+  const {marker,view,hidden}=returnTo;
+  returnTo=null;
+  window.HUB_PANELS?.closeWorkflowPopover?.();
+  marker.replaceWith(view);
+  view.hidden=hidden;
+  panel.hidden=true;
+  head.querySelector("[data-desk="+panel.dataset.tool+"]").setAttribute("aria-expanded","false");
+}
+function openTool(id){
+  if(!active()||!panel||els.workbench.hidden||!ops.getActiveGroup())return false;
+  close();
+  const view=id==="flow"?els.workflowView:id==="usage"?els.telemetryView:els.workbench.querySelector(".inspector");
+  const marker=document.createComment("classic tool");
+  view.before(marker);
+  returnTo={marker,view,hidden:view.hidden};
+  panel.dataset.tool=id;
+  panel.setAttribute("aria-label",toolNames()[id]);
+  const title=panel.querySelector("header strong");
+  title.textContent=toolNames()[id];
+  if(id==="files"){
+    title.textContent="";
+    for(const [name,body] of [["files",els.inspFiles],["artifacts",els.inspArtifacts]]){
+      const jump=document.createElement("button");
+      jump.type="button";
+      jump.textContent=t(name)+" ↓";
+      jump.onclick=()=>{
+        const section=body.closest("details");
+        section.open=true;
+        section.scrollIntoView({block:"start"});
+      };
+      title.append(jump);
+    }
+  }
+  panel.classList.remove("expanded");
+  panel.querySelector("[data-desk=expand]").setAttribute("aria-pressed","false");
+  head.querySelector("[data-desk="+id+"]").setAttribute("aria-expanded","true");
+  panel.append(view);
+  panel.hidden=view.hidden=false;
+  if(id==="flow")document.querySelector('[data-stage-view="workflow"]')?.classList.remove("has-news");
+  app.onStateChange?.();
+  panel.querySelector("[data-desk=dismiss]").focus({preventScroll:true});
+  return true;
+}
 let app,s,els,ops,head,tabs,menu,watch,panel,pinned=[],lastGroup,subjects=[];
 const active=()=>document.body.dataset.skin==="classic";
 const control=(id,label,title)=>`<button type="button" data-desk="${id}" title="${esc(title)}" aria-label="${esc(title)}">${label}</button>`;
@@ -14,8 +65,9 @@ function replace(el,markup){
 }
 function close(){
   if(!menu)return;
+  hideTool();
   menu.hidden=true;
-  els.workbench.classList.remove("cd-tasks","cd-files");
+  els.workbench.classList.remove("cd-tasks");
 }
 function sidebar(){
   if(active()){
@@ -25,7 +77,13 @@ function sidebar(){
 }
 function skinChanged(){
   if(!head)return;
-  close();refresh();
+  close();
+  if(active() && (s.stageView==="workflow" || s.stageView==="telemetry")){
+    const id=s.stageView==="workflow"?"flow":"usage";
+    app.setStageView("chat");
+    openTool(id);
+  }
+  refresh();
 }
 function mount(actions){
   app=window.HUB_APP;s=app.STATE;els=app.els;ops=actions;
@@ -36,7 +94,7 @@ function mount(actions){
   head.innerHTML=`<button data-desk="back"><img src="/ui/icon-32.png" alt="">RTM</button>
     <button data-desk="tasks"></button><button data-desk="title"></button>
     <div class="cd-approval"></div>
-    ${control("files",icon("book"),tr("文件与产物","Files and artifacts"))}
+    <div class="cd-tools">${toolButtons()}</div>
     ${control("search",icon("search"),t("search"))}
     ${control("watch",'<svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M2 4h16v12H2zM11 4v12"/></svg>',tr("并排查看","Split view"))}
     ${control("more",icon("dots"),tr("更多","More"))}`;
@@ -48,19 +106,38 @@ function mount(actions){
   head.querySelector(".cd-approval").append(select);
   els.workbench.prepend(head);
   els.sessionTabs.before(tabs);
-  els.workbench.append(watch,menu);
+  panel=document.createElement("section");
+  panel.className="cd-tool-panel";
+  panel.setAttribute("role","region");
+  panel.hidden=true;
+  panel.innerHTML=`<header class="classic-only"><strong></strong>
+    ${control("expand",icon("arrow-up-right"),tr("放大 / 还原","Expand / restore"))}
+    ${control("dismiss",icon("x"),t("close"))}</header>`;
+  els.workbench.append(watch,menu,panel);
   menu.hidden=watch.hidden=true;
   els.workbench.addEventListener("click",e=>{
     if(!active())return;
     const b=e.target.closest("[data-desk]");
     if(!b)return;
     const g=ops.getActiveGroup(),id=b.dataset.desk;
+    if(id==="expand"){
+      b.setAttribute("aria-pressed",String(panel.classList.toggle("expanded")));
+      return;
+    }
+    if(id==="dismiss"){
+      const from=panel.dataset.tool;
+      close();head.querySelector("[data-desk="+from+"]").focus();return;
+    }
+    if(Object.hasOwn(toolNames(),id)){
+      if(!panel.hidden&&panel.dataset.tool===id)close();
+      else openTool(id);
+      return;
+    }
     const toggle=!menu.hidden&&menu.dataset.menu===id;
     close();
     if(id==="back")app.setScreenMode("board");
     else if(id==="tasks")sidebar();
     else if(id==="title")g?els.stageTaskTitle.click():ops.openNewTaskPopover();
-    else if(id==="files")els.workbench.classList.add("cd-files");
     else if(id==="search")ops.openQuickSwitcher();
     else if(id==="watch"){
       if(pinned.length)pinned=[];
@@ -76,8 +153,6 @@ function mount(actions){
     }
     else if(id==="select"){if(b.closest(".cd-watch")) pinned=[];app.selectGroup(b.dataset.group,b.dataset.key)}
     else if(id==="delegates")editDelegates(g);
-    else if(id==="usage")app.setStageView("telemetry");
-    else if(id==="flow")app.setStageView("workflow");
     else if(id==="cwd")document.getElementById("pickCwdBtn").click();
     else if(id==="export")ops.exportGroupMarkdown();
     else if(id==="archive")ops.toggleArchiveTaskGroup(g);
@@ -86,13 +161,16 @@ function mount(actions){
     else if(id==="copy")document.getElementById("taskReferenceBtn").click();
   });
   document.addEventListener("pointerdown",e=>{
-    if(!active()||e.target.closest(".cd-popup,.sidebar,.inspector,dialog,.alma-modal-backdrop,.settings-backdrop,[data-desk]"))return;
+    if(!active()||e.target.closest(".cd-popup,.cd-tool-panel,.sidebar,.inspector,dialog,.alma-modal-backdrop,.settings-backdrop,[data-desk]"))return;
     if(e.target.closest("#workbench"))close();
   });
   document.addEventListener("keydown",e=>{
     if(!active()||els.workbench.hidden||document.querySelector("dialog[open]"))return;
     if(e.key==="Escape"){
-      if(!menu.hidden||els.workbench.matches(".cd-files,.cd-tasks")){e.preventDefault();close()}
+      if(document.querySelector(".alma-modal-backdrop:not([hidden])"))return;
+      if(document.getElementById("wfPopover")){e.preventDefault();return}
+      if(!panel.hidden){e.preventDefault();panel.querySelector("[data-desk=dismiss]").click()}
+      else if(!menu.hidden||els.workbench.classList.contains("cd-tasks")){e.preventDefault();close()}
       else if(pinned.length){e.preventDefault();pinned=[];refresh()}
     }
     if(e.altKey&&/^[1-9]$/.test(e.key)&&subjects[+e.key-1]){
@@ -119,7 +197,7 @@ function showMenu(id){
     const acts=[["new",t("newTask")],["tasks",t("tasks")]];
     if(g){
       if(!g.archived)acts.push(["delegates",delegateLabel(g.subAgents)]);
-      acts.push(["flow",t("workflow")],["usage",t("usage")],["files",tr("文件与产物","Files and artifacts")],["cwd",t("directories")],["copy",tr("复制任务编号","Copy task ID")],["export",t("export")],["archive",g.archived?t("restoreTask"):t("archiveTask")]);
+      acts.push(["cwd",t("directories")],["copy",tr("复制任务编号","Copy task ID")],["export",t("export")],["archive",g.archived?t("restoreTask"):t("archiveTask")]);
     }
     acts.push(["theme",els.themeToggleBtn.textContent],["settings",t("settings")]);
     menu.innerHTML=acts.map(([key,name])=>control(key,esc(name),name)).join("");
@@ -137,10 +215,10 @@ function showMenu(id){
       const id=group.groupId,sub=id===g.groupId?subjects:branches(group);
       const title=displayTaskTitle(group);
       const match=(title+" "+group.leadAgent).toLowerCase().includes(q);
-      const filtered=sub.filter(r=>match||(r.name+" "+r.agent).toLowerCase().includes(q));
+      const filtered=sub.filter(r=>match||(r.name+" "+r.agent+" "+r.alias).toLowerCase().includes(q));
       if(!match&&!filtered.length)return "";
       return choose(id,"lead:"+id,`<b>#${esc(id.slice(-6))}</b> <span>${esc(title)}</span> ${esc(app.agentName(group.leadAgent))} · ${sub.length}`,title)+
-        (id===g.groupId||q?filtered.map(r=>`<div>${choose(id,r.key,mark(r)+"<span>"+esc(r.name)+"</span> "+esc(r.agent)+" · "+esc(statusLabel(r.state)),r.name)}${id===g.groupId?pin(r):""}</div>`).join(""):"");
+        (id===g.groupId||q?filtered.map(r=>`<div>${choose(id,r.key,mark(r)+"<span>"+esc(r.name)+"</span> "+esc(r.agent)+" · "+esc(statusLabel(r.state)),r.tip)}${id===g.groupId?pin(r):""}</div>`).join(""):"");
     }).join("");
   };
   input.oninput=draw;draw();
@@ -159,7 +237,8 @@ function branches(g){
     const state=pending?"waiting":a.status==="busy"||s.sendingStreams.has(key)?"running":
       a.status==="error"?"failed":last?.role==="assistant"&&last.status==="done"?"completed":task?.status||"idle";
     const name=a.label||a.name;
-    list.push({key,name,agent:app.agentName(a.agent),state,body:pending?.title||pending?.toolTitle||last?.text||a.lastTool||task?.outputText||task?.prompt||a.lastError||""});
+    const agent=app.agentName(a.agent),alias=a.workflowAlias||"";
+    list.push({key,name,agent,alias,tip:[name,agent,alias].filter(Boolean).join(" · "),state,body:pending?.title||pending?.toolTitle||last?.text||a.lastTool||task?.outputText||task?.prompt||a.lastError||""});
   }
   return list;
 }
@@ -178,17 +257,18 @@ function refresh(){
   subjects=g?branches(g):[];
   head.querySelector("[data-desk=tasks]").textContent=project(g?.cwd||s.baseCwd)+"  ▾";
   head.querySelector("[data-desk=title]").textContent=g?"#"+group.slice(-6)+"   "+displayTaskTitle(g):"+ "+t("newTask");
-  const select=head.querySelector("select");
+  const select=head.querySelector("#cdPerm");
   select.value=els.permSelect.value;
   for(let i=0;i<select.options.length;i++)select.options[i].textContent=els.permSelect.options[i].textContent;
   head.querySelector("[data-desk=watch]").ariaPressed=String(!!pinned.length);
-  head.querySelector("[data-desk=files]").hidden=!g;
+  head.querySelector(".cd-tools").hidden=!g;
+  head.querySelector("[data-desk=flow]").dataset.status=s.workflows.get(group)?.status||"";
   tabs.hidden=!g||!chat;
   watch.hidden=!pinned.length||!g||!chat;
   if(tabs.hidden)return;
   const lead=choose(group,"lead:"+group,icon("message")+t("leadSession")+" <b>"+esc(app.agentName(g.leadAgent))+"</b>",t("leadSession"));
   const ribbon='<svg width="44" height="20" aria-hidden="true" viewBox="0 0 44 20" fill="none" stroke-width="1.25"><path d="M0 10Q10 -5 22 10T44 10" stroke="var(--loom-accent)"/><path d="M0 10Q10 25 22 10T44 10" stroke="var(--loom-amber)"/><path d="M0 10C14 17 16 0 24 10S35 6 44 10" stroke="#5381aa"/></svg>';
-  const links=subjects.map(r=>choose(group,r.key,mark(r)+"<span>"+esc(r.name)+"</span>",r.name+" · "+r.agent)).join("");
+  const links=subjects.map(r=>choose(group,r.key,mark(r)+"<span>"+esc(r.name)+"</span>",r.tip)).join("");
   const all=tr("全部 ","All ")+subjects.length;
   replace(tabs,lead+(subjects.length?ribbon:"")+'<div>'+links+'</div>'+control("all",icon("sitemap")+all+" ▾",all));
   const current=tabs.querySelector('div [aria-pressed=true]');
@@ -200,4 +280,4 @@ function refresh(){
     chosen.map(r=>`<section><header>${mark(r)}<strong>${esc(r.name)}</strong>${esc(r.agent)}${pin(r)}</header>
      <pre>${esc(r.body.slice(-3500))}</pre>${choose(group,r.key,esc(statusLabel(r.state))+"　"+t("view")+" ↗",r.name)}</section>`).join(""));
 }
-export const classicDesk={mount,refresh,skinChanged,close,sidebar};
+export const classicDesk={mount,refresh,skinChanged,close,sidebar,openTool};

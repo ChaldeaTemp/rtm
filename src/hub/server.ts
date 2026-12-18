@@ -199,6 +199,7 @@ function cleanGeneratedTitle(raw: string): string {
   return cleaned.length > 24 ? `${cleaned.slice(0, 24)}…` : cleaned;
 }
 const UI_ICON_FILES: Record<string, string> = {
+  "icon.svg": "image/svg+xml; charset=utf-8",
   "icon-32.png": "image/png",
   "icon-64.png": "image/png",
   "icon-192.png": "image/png",
@@ -421,6 +422,7 @@ export class AgentHubServer {
       agent,
       prompt,
       session,
+      workflowStep,
       cwd,
       model,
       effort,
@@ -444,7 +446,7 @@ export class AgentHubServer {
           callerSession: buildSessionKey(lead, `${groupId}__lead`),
           depth: 0,
         },
-        { sections: contextRefs, results: upstreamStepIds },
+        { sections: contextRefs, results: upstreamStepIds, workflowStep },
       );
       this.workflowTaskIds.add(task.taskId);
       return task;
@@ -4257,7 +4259,11 @@ export class AgentHubServer {
     };
   }
 
-  dispatchPeerTask(rawBody: unknown, want?: { sections?: string[]; results?: string[] }): TaskRecord {
+  dispatchPeerTask(rawBody: unknown, want?: {
+    sections?: string[];
+    results?: string[];
+    workflowStep?: TaskRecord["workflowStep"];
+  }): TaskRecord {
     const body = PeerCallBodySchema.parse(rawBody);
     const target = this.resolvePeerTarget(body);
     // Every delegated session starts from the task's shared context: the common section,
@@ -4281,6 +4287,7 @@ export class AgentHubServer {
       callerSession: body.callerSession,
       targetAgent: body.targetAgent,
       targetSessionKey: target.targetSessionKey,
+      ...(want?.workflowStep ? { workflowStep: want.workflowStep } : {}),
       prompt: body.prompt,
       ...(cleanModel ? { model: cleanModel } : {}),
       ...(cleanEffort ? { effort: cleanEffort } : {}),
@@ -4666,15 +4673,6 @@ export class AgentHubServer {
 
       if (method === "GET" && pathname.startsWith("/ui/icon")) {
         const fileName = pathname.slice("/ui/".length);
-        if (fileName === "icon.svg") {
-          // Kept for older references: an SVG wrapper around the raster icon.
-          const png = fs.readFileSync(this.getUiAssetPath("icon-192.png")).toString("base64");
-          res.writeHead(200, { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" });
-          res.end(
-            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><image width="192" height="192" href="data:image/png;base64,${png}"/></svg>`,
-          );
-          return;
-        }
         const mime = UI_ICON_FILES[fileName];
         if (!mime) {
           res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });

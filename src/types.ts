@@ -334,6 +334,8 @@ export interface TaskRecord {
   callerSession: string;
   targetAgent: AgentId;
   targetSessionKey: string;
+  /** Keep the displayed step when a later workflow replaces this group's graph. */
+  workflowStep?: { name: string; review?: boolean };
   prompt: string;
   model?: string;
   effort?: string;

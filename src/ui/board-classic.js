@@ -24,6 +24,7 @@ export function createClassicBoard(api) {
     root.className="cb-root loom";
     root.innerHTML=`<nav class="loom-nav">
       <select id="cbProject"></select><div class="loom-config"></div>
+      <div class="loom-quick"></div>
       <button data-cb-command="finished"></button>
       <button data-cb-command="pause"></button>
       <div class="loom-modes"><button data-cb-command="all"></button><button data-cb-command="focus"></button></div>
@@ -37,10 +38,30 @@ export function createClassicBoard(api) {
     dom.tracks.addEventListener("transitionend",requestPaint);
     new ResizeObserver(requestPaint).observe(dom.tracks);
     dom.project.onchange=()=>{api.setProject(dom.project.value);focused="";api.renderBody()};
+    function dismissStreams(){
+      root.querySelectorAll(".loom-children:not([hidden])").forEach(el=>el.hidden=true);
+      root.querySelectorAll('[data-cb-command=streams][aria-expanded=true]').forEach(el=>el.setAttribute("aria-expanded","false"));
+    }
+    document.addEventListener("pointerdown",e=>{
+      if(active&&!e.target.closest(".loom-children,[data-cb-command=streams]"))dismissStreams();
+    });
+    document.addEventListener("keydown",e=>{
+      if(active&&e.key==="Escape"&&root.querySelector(".loom-children:not([hidden])")){
+        e.preventDefault();dismissStreams();
+      }
+    },true);
     root.onclick=e=>{
       const origin=e.target.closest("button");
       if(!origin)return;
       const key=origin.dataset.cbCommand,id=origin.closest("[data-track]")?.dataset.track||origin.dataset.task;
+      if(key==="streams"){
+        const list=origin.closest(".loom-track").querySelector(".loom-children");
+        const show=list.hidden;
+        dismissStreams();
+        list.hidden=!show;
+        origin.setAttribute("aria-expanded",String(show));
+        return;
+      }
       if(key==="open"){api.openWorkbench(id);return}
       if(key==="detail"){api.openOverlay({groupId:id,originGroupId:id},origin);return}
       if(key==="publish"||key==="finished"){openPanel({type:key,query:""},origin);return}
@@ -48,7 +69,7 @@ export function createClassicBoard(api) {
       if(Object.hasOwn(MODULES,key)){openModule(key,origin);return}
       if(key==="pause")paused=!paused;
       if(key==="all")focused="";
-      if(key==="focus")focused=focused||lanes[0]?.id||"";
+      if(key==="focus")focused=focused||lanes.find(l=>!l.idle&&!l.warning)?.id||lanes[0]?.id||"";
       if(key==="toggle")focused=focused===id?"":id;
       render();
       if(focused)root.querySelector(".is-focus")?.scrollIntoView({block:"nearest",behavior:reducedMotion()?"instant":"smooth"});
@@ -63,11 +84,12 @@ export function createClassicBoard(api) {
   function paint(now){
     raf=0;
     if(!active||api.screen.hidden)return;
-    const still=paused||reducedMotion();
+    const still=paused||reducedMotion()||lanes.every(item=>item.idle);
     if(!still)elapsed+=Math.min(60,now-(last||now))/1000;
     last=now;
     const bounds=dom.tracks.getBoundingClientRect();
     for(const item of lanes){
+      item.still=still;
       const rect=item.canvas.getBoundingClientRect();
       if(rect.bottom>bounds.top && rect.top<bounds.bottom)paintLoom(item,elapsed);
     }
@@ -90,7 +112,11 @@ export function createClassicBoard(api) {
       `<button data-cb-command="${key}">${key==="agents"?"Agent":key==="mcp"?"MCP":t(key==="rules"?"rules":"skillIndex")} ${a.text}</button>`).join(""));
     const waiting=model.groups.attention.filter(c=>c.board.status==="running"&&!c.board.interrupted&&!c.board.stalled);
     const live=[...model.groups.running,...waiting].sort((a,b)=>a.board.queuedAt-b.board.queuedAt);
-    if(!live.some(c=>c.groupId===focused))focused="";
+    const shown=[...live,...model.idle];
+    if(!shown.some(c=>c.groupId===focused))focused="";
+    root.classList.toggle("loom-focused",!!focused);
+    fill(root.querySelector(".loom-quick"),focused?["attention","queued"].filter(k=>model.groups[k].length)
+      .map(k=>`<button data-cb-command="${k}">${esc(t(GROUP_LABEL[k]))} ${model.groups[k].length}</button>`).join(""):"");
     const label=(cmd,str)=>{const el=root.querySelector('[data-cb-command="'+cmd+'"]');el.textContent=str;return el};
     label("finished",t("classicDone")+" "+model.done.length);
     label("publish","+ "+t("newTask"));
@@ -100,7 +126,7 @@ export function createClassicBoard(api) {
     root.querySelector(".loom-live .loom-label").textContent=tr("[ 任务调度 ]","[ Tasks ]");
     for(const key of ["attention","queued"]){
       const list=model.groups[key];
-      label(key,"[ "+t(GROUP_LABEL[key])+" · "+pad2(list.length)+" ]");
+      root.querySelector("."+key+" .loom-label").textContent="[ "+t(GROUP_LABEL[key])+" · "+pad2(list.length)+" ]";
       fill(root.querySelector("."+key+" .loom-stack"),list.map((card,i)=>
         `<button class="loom-list-row" data-cb-command="detail" data-task="${esc(card.groupId)}">
         <span class="${attentionReason(card)||""}">${esc(key==="queued"?pad2(i+1):reasonText(card))}</span>
@@ -110,8 +136,9 @@ export function createClassicBoard(api) {
     let children=0;
     const track=dom.tracks;
     track.classList.toggle("has-focus",!!focused);
-    if(live.length)track.querySelector(".loom-empty")?.remove();
-    lanes=live.map((card,i)=>{
+    if(shown.length)track.querySelector(".loom-empty")?.remove();
+    lanes=shown.map((card,i)=>{
+      const idle=card.board.status==="idle";
       const id=card.groupId,focus=focused===id;
       const rows=activity(card).rows;
       const main=rows.shift();
@@ -127,40 +154,55 @@ export function createClassicBoard(api) {
       if(!item){
         const el=document.createElement("article");
         el.className="loom-track";el.dataset.track=id;
-        el.innerHTML='<button data-cb-command="open"></button><button class="loom-art" data-cb-command="toggle"><canvas></canvas></button><button data-cb-command="detail"></button><div class="loom-children"></div>';
+        el.innerHTML='<button data-cb-command="open"></button><button class="loom-art" data-cb-command="toggle"><canvas></canvas></button><div class="loom-output"><button data-cb-command="detail"></button><button data-cb-command="streams" hidden aria-expanded="false"></button></div><div class="loom-children" hidden></div>';
         item={id,el,canvas:el.querySelector("canvas")};
       }
       old.delete(id);
       const {el}=item;
-      const [lead,art,end,extra]=el.children;
+      const [lead,art,output,extra]=el.children;
+      const [end,streams]=output.children;
       el.classList.toggle("is-focus",focus);
       if(track.children[i]!==el)track.insertBefore(el,track.children[i]||null);
       const done=rows.filter(r=>r.status==="completed").length;
       const warning=card.waiting||rows.some(r=>r.status==="waiting");
-      const summary=warning?reasonText(card)||tr("待确认","Waiting"):rows.some(r=>r.status==="running")?tr("并行执行","Running"):
-        done&&done===rows.length?tr("汇总中","Collecting"):t("inProgress");
+      const summary=idle?tr("可继续","Ready to resume"):warning?reasonText(card)||tr("待确认","Waiting"):rows.some(r=>r.status==="running")?tr("并行执行","Running"):
+        !card.workbenchOnly&&done&&done===rows.length?tr("汇总中","Collecting"):t("inProgress");
       const title=api.getCardTitle(card);
       lead.title=t("openWorkbench")+" · "+title;
       fill(lead,`<small>${esc(api.getCardNumber(card))}</small><strong>${esc(title)}</strong><span>● ${esc(api.getLeadLabel(card))}</span>`);
       art.title=focus?tr("返回总览","Overview"):tr("聚焦","Focus");
       art.setAttribute("aria-label",title+" · "+art.title);
       end.classList.toggle("waiting",!!warning);
-      fill(end,`<strong>${esc(summary)}</strong><small>${rows.length?tr("已回传 ","Returned ")+done+" / "+rows.length:tr("主会话","Lead")}</small>`);
-      Object.assign(item,{focus,compact:!!focused&&!focus,rows:rows.length?rows:[main],warning,mainOnly:!rows.length});
-      fill(extra,focus?(rows.length?rows:[main]).map(row=>{
+      const returned=tr("已回传 ","Returned ")+done+" / "+rows.length;
+      fill(end,`<strong>${esc(summary)}</strong>`+(focus&&rows.length?"":`<small>${rows.length?returned:tr("主会话","Lead")}</small>`));
+      streams.hidden=!focus||!rows.length;
+      fill(streams,`<span>${tr("已回传 ","Returned ")}</span>${done} / ${rows.length} ▾`);
+      streams.title=tr("查看全部子会话","All child sessions");
+      if(streams.hidden){extra.hidden=true;streams.setAttribute("aria-expanded","false")}
+      // Focus uses the available line slots for live work, not older completed turns.
+      const priority={running:0,waiting:1,queued:2,failed:3,cancelled:4,idle:5,completed:6};
+      const ordered=focus?[...rows].sort((a,b)=>(priority[a.status]??4)-(priority[b.status]??4)):rows;
+      const current=ordered.filter(row=>["running","waiting","queued"].includes(row.status));
+      const leadOnly=!rows.length || (!current.length && (focus||card.workbenchOnly&&!idle));
+      if(leadOnly) main.text=idle?summary:state.sessions.get(main.sessionKey)?.lastTool||summary;
+      if(focus&&done>0&&(!item.focus||done>item.returned))item.foldAt=elapsed;
+      Object.assign(item,{focus,idle,compact:!!focused&&!focus,rows:leadOnly?[main]:focus?current:rows,
+        returned:done,warning,mainOnly:leadOnly});
+      fill(extra,focus?ordered.map(row=>{
         const rec=state.sessions.get(row.sessionKey);
-        return `<button data-stream="${esc(row.key)}"><b>${esc(row.name)}</b>　${esc(statusLabel(row.status))}<small>${esc(rec?.lastTool||row.text)}</small></button>`;
+        const label=rec?.label||rec?.name||row.name;
+        return `<button data-stream="${esc(row.key)}"><b>${esc(row.name)} · ${esc(label)}</b><span>${esc(statusLabel(row.status))}</span><small>${esc(rec?.lastTool||row.text)}</small></button>`;
       }).join(""):"");
       extra.onclick=e=>{
         const key=e.target.closest("button")?.dataset.stream;
-        if(key){api.openWorkbench(id);window.HUB_APP.selectGroup(id,key)}
+        if(key){extra.hidden=true;streams.setAttribute("aria-expanded","false");api.openWorkbench(id);window.HUB_APP.selectGroup(id,key)}
       };
       return item;
     });
     for(const item of old.values())item.el.remove();
     if(!lanes.length)fill(track,`<div class="loom-empty"><button data-cb-command="publish">＋ ${t("newTask")}</button><span>${state.boardLoaded?tr("暂无运行中的任务","No running tasks"):t("classicStatusWaiting")}</span></div>`);
     else track._markup=null;
-    root.querySelector(".loom-count").textContent=live.length+tr(" 个主会话   /   "," leads   /   ")+children+tr(" 个子会话"," delegates");
+    root.querySelector(".loom-count").textContent=shown.length+tr(" 个主会话   /   "," leads   /   ")+children+tr(" 个子会话"," delegates");
     requestPaint();
   }
 

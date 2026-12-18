@@ -7,7 +7,7 @@ import {
   apiFetch, displayMessageSender, displayMessageText, displayTaskTitle, getLanguagePreference, getLocale,
   localizeDocument, setLanguagePreference, th, t,
 } from "./i18n.js";
-import { boardStatus, isPlaceholderGroup, nextActiveGroupId, visibleTaskGroups } from "./task-view.js";
+import { boardStatus, isPlaceholderGroup, nextActiveGroupId, visibleTaskGroups, workflowSessionView } from "./task-view.js";
 
 import {
   renderMarkdown,
@@ -361,14 +361,19 @@ function renderAgentControls() {
 }
 
 function setScreenMode(mode) {
+  const enteringWorkbench = els.workbench.hidden;
   const next = mode === "workbench" ? "workbench" : "board";
+  if (next === "board") classicDesk.close();
   document.body.dataset.screen = next;
   terminal.screenChanged();
   if (els.boardScreen) els.boardScreen.hidden = next !== "board";
   if (els.workbench) els.workbench.hidden = next === "board";
   // The board also renders when it is hidden, so scene skins stop their animations.
   window.HUB_BOARD?.render?.();
-  if (next !== "board") renderAll();
+  if (next !== "board") {
+    renderAll();
+    if (enteringWorkbench) scrollMessagesToBottom();
+  }
 }
 
 function setStageView(view) {
@@ -377,6 +382,9 @@ function setStageView(view) {
     openSettings("resources");
     return;
   }
+  if (STATE.stageView === "chat" && (view === "workflow" || view === "telemetry") &&
+      classicDesk.openTool(view === "workflow" ? "flow" : "usage")) return;
+  if (view === "chat") classicDesk.close();
   STATE.stageView = view;
   terminal.refresh();
   classicDesk.refresh();
@@ -568,7 +576,6 @@ function warmGroupSession(groupId) {
   }
 }
 
-const scrollByStream=new Map();
 function selectGroup(groupId, streamKey) {
   classicDesk.close();
   if (terminal.active()) closeComposerSuggest();
@@ -577,8 +584,6 @@ function selectGroup(groupId, streamKey) {
   warmGroupSession(groupId);
   const nextStreamKey = streamKey || `lead:${groupId}`;
   if (STATE.activeStreamKey && els.promptInput) {
-    if(!els.messages.hidden && !els.workbench.hidden)
-      scrollByStream.set(STATE.activeStreamKey,els.messages.scrollHeight-els.messages.scrollTop-els.messages.clientHeight<30?null:els.messages.scrollTop);
     if (els.promptInput.value) {
       STATE.draftsByStream.set(STATE.activeStreamKey, els.promptInput.value);
     } else {
@@ -601,8 +606,8 @@ function selectGroup(groupId, streamKey) {
   }
   renderAll();
   renderComposerAttachments();
-  const saved=scrollByStream.get(nextStreamKey);
-  if(saved!=null)els.messages.scrollTop=saved;
+  // Explicit entry always starts at the latest turn. Search can still locate a hit afterwards.
+  scrollMessagesToBottom();
   els.promptInput.focus();
 }
 
@@ -1302,7 +1307,7 @@ function renderSidebarGroups() {
         g.groupId,
         g.leadAgent,
         g.cwd || "",
-        ...subs.map((s) => `${s.agent} ${s.label || s.name}`),
+        ...subs.map((s) => `${s.agent} ${s.label || s.name} ${s.workflowAlias || ""}`),
       ]
         .join(" ")
         .toLowerCase();
@@ -1821,7 +1826,7 @@ function renderStageHeaderAndTabs() {
       const tab = document.createElement("button");
       tab.type = "button";
       tab.className = `session-tab is-sub${STATE.activeStreamKey === key ? " active" : ""}`;
-      tab.title = sub.sessionKey;
+      tab.title = sub.workflowAlias ? sub.label + " · " + sub.workflowAlias : sub.sessionKey;
       tab.innerHTML = `<span class="dot ${subRunning ? "busy" : escapeHtml(sub.status)}"></span>${escapeHtml(agentName(sub.agent))} · ${escapeHtml(sub.label || sub.name)}${sub.isWorktree ? " [wt]" : ""}${sessionHasPendingQuestion(sub.sessionKey) ? `<span class="wait-badge" title="${th("questionWaitingBadge")}">?</span>` : ""}`;
       tab.onclick = () => selectGroup(group.groupId, key);
       els.sessionTabs.appendChild(tab);
@@ -2132,12 +2137,11 @@ function renderEmptyStage(group) {
 
 const WORKFLOW_STATUS_TEXT = { draft: "draftAwaitingPublication", running: "running", completed: "completed", failed: "incomplete" };
 
-// 主导调用 workflow_propose 之后，在那条回复下面放一张工作流预览；点一下去工作流页
-function buildWorkflowCardElement(msg) {
-  if (msg.role !== "assistant" || isSubStream(msg.streamKey)) return null;
-  if (!(msg.toolCalls || []).some((t) => String(t.title || "").includes("workflow_propose"))) return null;
-  const workflow = STATE.workflows.get(msg.groupId);
-  if (!workflow || workflow.steps.length === 0) return null;
+// One current workflow per group. Manual publication has no workflow_propose tool call.
+function buildWorkflowCardElement(group) {
+  if (!group || STATE.activeStreamKey !== "lead:" + group.groupId) return null;
+  const workflow = STATE.workflows.get(group.groupId);
+  if (!workflow?.steps?.length) return null;
 
   const done = workflow.steps.filter((s) => s.status === "completed").length;
   const statusText =
@@ -2145,33 +2149,43 @@ function buildWorkflowCardElement(msg) {
       ? t("workflowRunProgress", done, workflow.steps.length)
       : t(WORKFLOW_STATUS_TEXT[workflow.status] || workflow.status);
   const agents = [...new Set(workflow.steps.map((s) => s.agent))];
-  const shown = workflow.steps.slice(0, 5);
-  const card = document.createElement("button");
-  card.type = "button";
+  const firstActive = workflow.steps.findIndex(step => ["running", "failed"].includes(step.status));
+  const start = Math.max(0, Math.min(firstActive - 1, workflow.steps.length - 5));
+  const shown = workflow.steps.slice(start, start + 5);
+  const card = document.createElement("section");
+  card.dataset.group = group.groupId;
+  card.dataset.updated = String(workflow.updatedAt);
+  const draft = workflow.status === "draft";
   card.className = `wf-card status-${workflow.status}`;
-  card.title = t("openWorkflow");
+  card.setAttribute("aria-label",t("workflow"));
   card.innerHTML = `
     <div class="wf-card-head">
       <span class="wf-card-title">${th("workflowSteps", workflow.steps.length)}</span>
       <span class="wf-card-status">${escapeHtml(statusText)}</span>
     </div>
+    <div class="wf-card-meter" aria-hidden="true">${workflow.steps.map(step=>`<i class="status-${escapeHtml(step.status)}"></i>`).join("")}</div>
     <div class="wf-card-steps">
+      ${start ? '<span class="wf-card-more">…</span>' : ""}
       ${shown
         .map(
           (s) => `<span class="wf-card-step status-${escapeHtml(s.status)}"><span class="dot ${s.status === "running" ? "busy" : s.status === "completed" ? "completed" : s.status === "failed" ? "failed" : "idle"}"></span>${escapeHtml(s.name)}</span>`,
         )
         .join('<span class="wf-card-arrow">›</span>')}
-      ${workflow.steps.length > shown.length ? `<span class="wf-card-more">${th("remainingSteps", workflow.steps.length - shown.length)}</span>` : ""}
+      ${workflow.steps.length > start + shown.length ? `<span class="wf-card-more">${th("remainingSteps", workflow.steps.length - start - shown.length)}</span>` : ""}
     </div>
     <div class="wf-card-foot">
       <span class="wf-card-agents">${agents.map((a) => agentTagHtml(a)).join("")}</span>
-      <span class="wf-card-open">${th("reviewAndPublish")}</span>
+      <button type="button" class="wf-card-open">${th("openWorkflow")} ›</button>
+      ${draft && !group.archived ? `<button type="button" class="alma-btn alma-btn-primary alma-btn-sm" data-wf-publish>${th("publish")}</button>` : ""}
     </div>
   `;
-  const groupId = msg.groupId;
-  card.onclick = () => {
-    if (STATE.activeGroupId !== groupId) selectGroup(groupId, `lead:${groupId}`);
-    setStageView("workflow");
+  card.onclick = async e => {
+    if (STATE.activeGroupId !== card.dataset.group) return;
+    const publish = e.target.closest("[data-wf-publish]");
+    if (!publish) return setStageView("workflow");
+    publish.disabled = true;
+    try { await window.HUB_PANELS.publishDraft(card.dataset.group, Number(card.dataset.updated)); }
+    finally { publish.disabled = false; }
   };
   return card;
 }
@@ -2757,8 +2771,6 @@ function buildMessageElement(msg, linkedTasks) {
   entry.appendChild(meta);
   entry.appendChild(bubble);
   if (delegEl) entry.appendChild(delegEl);
-  const wfCard = buildWorkflowCardElement(msg);
-  if (wfCard) entry.appendChild(wfCard);
   return entry;
 }
 
@@ -2787,6 +2799,8 @@ function isMessagesNearBottom() {
 }
 
 function scrollMessagesToBottom() {
+  // While the board is visible the chat has no layout. Position it when shown instead.
+  if (els.workbench.hidden || els.messages.hidden) return;
   els.messages.scrollTop = els.messages.scrollHeight;
   updateJumpLatestBtn();
 }
@@ -2850,6 +2864,7 @@ function renderMessages() {
   const prevScrollTop = els.messages.scrollTop;
   lastRenderedStreamKey = STATE.activeStreamKey;
 
+  const wfCard = buildWorkflowCardElement(group);
   if (list.length === 0) {
     els.messages.innerHTML = "";
     if (isGroupLoading(group?.groupId)) {
@@ -2859,6 +2874,8 @@ function renderMessages() {
       loading.setAttribute("role", "status");
       loading.textContent = t("loadingMessages");
       els.messages.appendChild(loading);
+    } else if (wfCard) {
+      els.messages.appendChild(wfCard);
     } else if (!isSubStream(STATE.activeStreamKey)) {
       els.messages.appendChild(renderEmptyStage(group));
     } else {
@@ -2925,6 +2942,14 @@ function renderMessages() {
     const el = buildMessageElement(msg, linkedTasks);
     restoreDetailsStateInto(el, msg.messageId, thoughtStates, toolOpenStates);
     fresh.push(el);
+  }
+  if (wfCard) {
+    // Anchor published runs at the first dispatched step, even across reloads.
+    const workflow = STATE.workflows.get(group.groupId);
+    const at = workflow.steps.reduce((time,step) =>
+      Math.min(time, STATE.tasks.get(step.taskId)?.createdAt ?? time), workflow.updatedAt);
+    const index = partitioned.findIndex(item => (item.message || item.messages[0]).timestamp > at);
+    fresh.splice(index < 0 ? fresh.length : index, 0, wfCard);
   }
   replaceChildrenKeepingArtifacts(els.messages, fresh);
   restoreThoughtScrollPositions(thoughtStates);
@@ -3356,10 +3381,13 @@ function renderAll() {
   renderStageHeaderAndTabs();
   renderPermissions();
   renderBoardResume();
+  const follow = lastRenderedStreamKey !== STATE.activeStreamKey || isMessagesNearBottom();
   renderMessages();
   renderInspector();
   refreshHeaderMetrics();
   window.HUB_INTERACTIVE?.renderQuestions?.();
+  // Progress and request banners can resize the viewport after messages are inserted.
+  if (follow) scrollMessagesToBottom();
   window.HUB_APP?.onStateChange?.();
 }
 
@@ -3675,6 +3703,7 @@ async function sendStreamPrompt(prompt, targetStreamKey, images = [], options = 
     appendLog(t("networkError", targetStreamKey, err.message));
   } finally {
     STATE.sendingStreams.delete(targetStreamKey);
+    if (!els.boardScreen.hidden) window.HUB_BOARD?.renderActivity();
     renderStageHeaderAndTabs();
     renderSidebarGroups();
     if (targetStreamKey === STATE.activeStreamKey) {
@@ -3921,6 +3950,25 @@ function notifyLeadTurnFinished(message) {
   }
 }
 
+// Remember the original assignment for older workflows, even after a retry or follow-up.
+const workflowAssignments = new Map();
+function storeTask(task) {
+  STATE.tasks.set(task.taskId, task);
+  const key = task.targetSessionKey;
+  if (!key?.includes("__sub__wf-")) return;
+  const prev = STATE.tasks.get(workflowAssignments.get(key));
+  if (!prev || (task.workflowStep && (!prev.workflowStep || task.createdAt > prev.createdAt)) ||
+      (!prev.workflowStep && task.createdAt < prev.createdAt)) {
+    workflowAssignments.set(key, task.taskId);
+    const session = STATE.sessions.get(key);
+    if (session) storeSession(session);
+  }
+}
+function storeSession(session) {
+  STATE.sessions.set(session.sessionKey, workflowSessionView(session, STATE.workflows.get(session.groupId),
+    STATE.tasks.get(workflowAssignments.get(session.sessionKey)), t("review")));
+}
+
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   // The hub sends the open task's messages with the first snapshot, so a reload shows it at once.
@@ -3990,10 +4038,10 @@ function connectWs() {
       if (!STATE.taskGroups.has(STATE.activeGroupId) || (getActiveGroup()?.archived && !STATE.showArchivedGroups)) clearTaskSelection();
 
       STATE.sessions.clear();
-      (msg.sessions || []).forEach((s) => STATE.sessions.set(s.sessionKey, s));
-
       STATE.tasks.clear();
-      (msg.tasks || []).forEach((t) => STATE.tasks.set(t.taskId, t));
+      workflowAssignments.clear();
+      (msg.tasks || []).forEach(storeTask);
+      (msg.sessions || []).forEach(storeSession);
 
       STATE.pendingPermissions.clear();
       (msg.pendingPermissions || []).forEach((p) => STATE.pendingPermissions.set(p.requestId, p));
@@ -4074,6 +4122,11 @@ function connectWs() {
     } else if (msg.type === "workflow_updated") {
       const prev = STATE.workflows.get(msg.workflow.groupId);
       STATE.workflows.set(msg.workflow.groupId, msg.workflow);
+      for (const session of STATE.sessions.values()) {
+        if (session.groupId === msg.workflow.groupId && session.role === "sub") storeSession(session);
+      }
+      scheduleUiRender(UI_REGION.header | UI_REGION.sidebar);
+      if (!els.boardScreen.hidden) scheduleUiRender(UI_REGION.inspector);
       // 主导刚交来一份草稿：提醒一声，不打断当前视图
       if (
         msg.workflow.status === "draft" &&
@@ -4112,6 +4165,7 @@ function connectWs() {
     } else if (msg.type === "question_requested") {
       if (msg.question) {
         STATE.pendingQuestions.set(msg.question.questionId, msg.question);
+        if (!els.boardScreen.hidden) scheduleUiRender(UI_REGION.inspector);
         window.HUB_INTERACTIVE?.renderQuestions?.();
         scheduleUiRender(UI_REGION.sidebar | UI_REGION.header);
         syncAttentionIndicators({
@@ -4122,6 +4176,7 @@ function connectWs() {
       }
     } else if (msg.type === "question_resolved") {
       STATE.pendingQuestions.delete(msg.questionId);
+      if (!els.boardScreen.hidden) scheduleUiRender(UI_REGION.inspector);
       window.HUB_INTERACTIVE?.renderQuestions?.();
       scheduleUiRender(UI_REGION.sidebar | UI_REGION.header);
       syncAttentionIndicators();
@@ -4154,6 +4209,7 @@ function connectWs() {
       appendLog(t("updatedWorkspaceDirectory", msg.group?.cwd || msg.baseCwd));
     } else if (msg.type === "group_deleted") {
       STATE.taskGroups.delete(msg.groupId);
+      window.HUB_BOARD?.render?.();
       for (const key of STATE.messagesByStream.keys()) {
         if (key === `lead:${msg.groupId}` || key.includes(`:${msg.groupId}__`)) {
           STATE.messagesByStream.delete(key);
@@ -4251,7 +4307,7 @@ function connectWs() {
         scheduleStreamingMessageDom(rec);
       }
     } else if (msg.type === "session_updated") {
-      STATE.sessions.set(msg.session.sessionKey, msg.session);
+      storeSession(msg.session);
       if (msg.session.status === "idle" && STATE.queuedByStream.size > 0) {
         const streamKey = msg.session.role === "lead" ? `lead:${msg.session.groupId}` : `sub:${msg.session.sessionKey}`;
         setTimeout(() => flushQueue(streamKey), 150);
@@ -4264,7 +4320,7 @@ function connectWs() {
           UI_REGION.stateChange,
       );
     } else if (msg.type === "task_updated") {
-      STATE.tasks.set(msg.task.taskId, msg.task);
+      storeTask(msg.task);
       let regions = UI_REGION.sidebar | UI_REGION.header | UI_REGION.inspector;
       if (msg.task.groupId === STATE.activeGroupId && !isSubStream(STATE.activeStreamKey)) {
         regions |= UI_REGION.messages;
@@ -4273,6 +4329,7 @@ function connectWs() {
       appendLog(t("delegated", msg.task.taskId, msg.task.targetAgent, msg.task.status));
     } else if (msg.type === "permission_requested") {
       STATE.pendingPermissions.set(msg.permission.requestId, msg.permission);
+      if (!els.boardScreen.hidden) scheduleUiRender(UI_REGION.inspector);
       renderPermissions();
       const permSess = STATE.sessions.get(msg.permission.sessionKey);
       syncAttentionIndicators({
@@ -4287,6 +4344,7 @@ function connectWs() {
       appendLog(t("permissionRequest", msg.permission.sessionKey, msg.permission.toolTitle));
     } else if (msg.type === "permission_resolved") {
       STATE.pendingPermissions.delete(msg.requestId);
+      if (!els.boardScreen.hidden) scheduleUiRender(UI_REGION.inspector);
       renderPermissions();
     } else if (msg.type === "permission_mode_changed") {
       STATE.permissionMode = msg.permissionMode;
@@ -4467,7 +4525,7 @@ async function applyComposerModelOrEffortChange(patch) {
       return;
     }
     if (data.session) {
-      STATE.sessions.set(data.session.sessionKey, data.session);
+      storeSession(data.session);
       renderSidebarGroups();
       renderStageHeaderAndTabs();
       renderInspector();
@@ -4493,7 +4551,7 @@ async function applyComposerModelOrEffortChange(patch) {
     STATE.taskGroups.set(data.group.groupId, data.group);
   }
   if (data.session) {
-    STATE.sessions.set(data.session.sessionKey, data.session);
+    storeSession(data.session);
   }
   renderSidebarGroups();
   renderStageHeaderAndTabs();
@@ -4901,7 +4959,7 @@ function buildQuickSwitcherItems(queryRaw) {
         title: `${displayTaskTitle(g)} / ↳ ${sub.agent} · ${sub.label || sub.name}`,
         meta: running ? t("subsessionRunning") : t("subsession3", sessionStatusText(sub)),
         dotClass: running ? "busy" : sub.status,
-        searchText: `${displayTaskTitle(g)} ${sub.agent} ${sub.label || sub.name}`.toLowerCase(),
+        searchText: `${displayTaskTitle(g)} ${sub.agent} ${sub.label || sub.name} ${sub.workflowAlias || ""}`.toLowerCase(),
         run: () => selectGroup(g.groupId, `sub:${sub.sessionKey}`),
       });
     }
@@ -5432,6 +5490,15 @@ window.HUB_APP = {
   STATE,
   els,
   getState: () => STATE,
+  workflowPublished(groupId) {
+    if (STATE.activeGroupId !== groupId) return;
+    if (currentSkinName() === "classic" && !els.workflowView.hidden) classicDesk.close();
+    if (isSubStream(STATE.activeStreamKey)) selectGroup(groupId, "lead:" + groupId);
+    if (STATE.stageView !== "chat") setStageView("chat");
+    renderMessages();
+    els.messages.querySelector(".wf-card")?.scrollIntoView({block:"nearest"});
+  },
+  isGroupBusy,
   ensureGroupMessages,
   getAgentModelCatalog: (agentId) => getAgentCatalog(agentId),
   escapeHtml,

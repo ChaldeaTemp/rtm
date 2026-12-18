@@ -192,7 +192,7 @@ async function queryCodex(def: AgentDefinition, cwd: string): Promise<Quota> {
           reject(error);
         }
       });
-      send({ id: 1, method: "initialize", params: { clientInfo: { name: "rtm", version: "0.1.0" } } });
+      send({ id: 1, method: "initialize", params: { clientInfo: { name: "rtm", version: "0.2.0" } } });
     });
   } finally {
     clearTimeout(timer);

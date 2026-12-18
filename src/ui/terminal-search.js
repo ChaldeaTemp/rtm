@@ -69,8 +69,8 @@ export function createSearch(app, actions) {
         .sort((a, b) => b.updatedAt - a.updatedAt);
       for (const g of groups) {
         const title = displayTaskTitle(g);
-        const add = (label, agent, key) => {
-          if (!`${label} ${g.cwd} ${agent} ${g.groupId} ${number(g.groupId)}`.toLowerCase().includes(q)) return;
+        const add = (label, agent, key, alias = "") => {
+          if (!`${label} ${alias} ${g.cwd} ${agent} ${g.groupId} ${number(g.groupId)}`.toLowerCase().includes(q)) return;
           items.push({
             section: labels.chat,
             title: label,
@@ -83,7 +83,7 @@ export function createSearch(app, actions) {
         };
         add(title, g.leadAgent);
         for (const a of subs.get(g.groupId) || [])
-          add(title + " / " + (a.label || a.name), a.agent, "sub:" + a.sessionKey);
+          add(title + " / " + (a.label || a.name), a.agent, "sub:" + a.sessionKey, a.workflowAlias);
       }
     }
     for (const hit of hits) {

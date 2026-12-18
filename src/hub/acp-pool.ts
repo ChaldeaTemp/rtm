@@ -997,7 +997,7 @@ export class AcpPool extends EventEmitter {
         conn.agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
           clientCapabilities: { elicitation: { form: {} } },
-          clientInfo: { name: "agent-hub", version: "0.1.0" },
+          clientInfo: { name: "agent-hub", version: "0.2.0" },
         }),
         spawnFailed,
       ]);

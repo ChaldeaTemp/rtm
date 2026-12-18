@@ -66,6 +66,8 @@ export function activity(group) {
     row.text ||= session.label || session.name;
   }
   for (const row of rows.values()) {
+    const session = s.sessions.get(row.sessionKey);
+    if (group.workbenchOnly && ["busy","starting","running"].includes(session?.status)) row.status = "running";
     const messages = s.messagesByStream.get(row.key) || [];
     const last = messages.at(-1);
     if (last?.status === "streaming" || s.sendingStreams.has(row.key)) row.status = "running";

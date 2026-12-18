@@ -36,6 +36,7 @@ export function attentionReason(card) {
 export function buildClassicModel(cards, { project = "", projectKey = (v) => v } = {}) {
   const groups = { queued: [], running: [], attention: [] };
   const done = [];
+  const idle = [];
   const reasons = { decision: 0, review: 0, failed: 0 };
   const seen = new Set();
   const list = Array.isArray(cards) ? cards : [];
@@ -43,6 +44,7 @@ export function buildClassicModel(cards, { project = "", projectKey = (v) => v }
     if (!card?.groupId || !card.board || seen.has(card.groupId)) continue;
     if (project && projectKey(card.cwd) !== project) continue;
     seen.add(card.groupId);
+    if (card.workbenchOnly && card.board.status === "idle") { idle.push(card); continue; }
     const category = classicCategory(card);
     if (category === "done") done.push(card);
     else if (category) groups[category].push(card);
@@ -51,7 +53,7 @@ export function buildClassicModel(cards, { project = "", projectKey = (v) => v }
   }
   groups.queued.sort((a, b) => (a.board.queuedAt || 0) - (b.board.queuedAt || 0));
   const active = groups.queued.length + groups.running.length + groups.attention.length;
-  return { groups, done, reasons, active };
+  return { groups, done, idle, reasons, active };
 }
 
 /**

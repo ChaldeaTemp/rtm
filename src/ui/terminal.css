@@ -21,13 +21,14 @@ body:not([data-skin]) {
   & .term-btn:hover, & .term-btn[aria-pressed=true] { color:var(--accent);background:var(--accent-soft) }
   & .term-btn:disabled { opacity:.4;cursor:default }
   & :focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
-  & .term-flow { display:flex; align-items:stretch; min-width:0; }
-  & .term-flow>div {width:clamp(76px,16%,155px); flex:none}
+  /* Only the labels size the rows. A HiDPI canvas resize must not feed back into layout. */
+  & .term-flow {position:relative;min-width:0;--flow-label-width:clamp(76px,16%,155px)}
+  & .term-flow>div {width:var(--flow-label-width)}
   & .term-flow span { display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:600 1em/3.8 var(--terminal-font); color:var(--accent) }
   & .term-flow span:nth-child(even), & [data-lane="1"] {color:var(--branch-a)}
   & .term-flow span:nth-child(odd):not(:first-child), & [data-lane="2"] {color:var(--branch-b)}
-  & .term-flow canvas {flex:1;width:0;min-width:0;height:auto;align-self:stretch;contain:size}
-  & .term-flow.compact>div {width:clamp(82px,25%,124px)}
+  & .term-flow canvas {position:absolute;top:0;right:0;width:calc(100% - var(--flow-label-width));height:100%}
+  & .term-flow.compact {--flow-label-width:clamp(82px,25%,124px)}
   & .term-flow.compact > div > span:nth-child(n) {color:var(--ink);font-weight:500;line-height:3.3}
   & .board-simple {
     font-size:clamp(14px,1.25vw,21px);

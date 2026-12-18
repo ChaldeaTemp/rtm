@@ -17,7 +17,8 @@ export function paintLoom(item,time) {
   const limit=focus?5:w<460?2:w<730?3:5;
   const order=[...rows].sort((a,b)=>Number(["completed","idle"].includes(a.status))-Number(["completed","idle"].includes(b.status)));
   const list=order.slice(0,limit);
-  const mid=h/2,pi=Math.PI,len=w-24,X=u=>12+len*u;
+  const fold=focus&&item.returned>0&&w>195;
+  const mid=h/2,pi=Math.PI,len=w-24-(fold?Math.min(114,w*.15):0),X=u=>12+len*u;
   const slots=Math.ceil(list.length/2);
   const size=Math.max(11,Math.min(focus?16:14,h*.115,w/(slots*11)));
   const A=Math.max(5,Math.min(h*.24,h*.5-size-7));
@@ -79,8 +80,25 @@ export function paintLoom(item,time) {
     });
   }
   labels.forEach(f=>f());
+  if(fold){
+    // One short return bundle at the output, independent of the live lane count.
+    const count=Math.min(item.returned,7), x=X(1), end=w-14;
+    const progress=item.idle||item.still?1:Math.min(1,Math.max(0,(time-item.foldAt)/.65));
+    const start=x-(1-progress)**3*Math.min(len*.38,240);
+    const accent=colors[0];
+    for(let i=0;i<count;i++){
+      const dy=(i-(count-1)/2)*Math.min(12,h*.04);
+      ctx.beginPath();ctx.moveTo(start,mid);
+      ctx.bezierCurveTo(start+(end-start)*.35,mid+dy,end-24,mid+dy,end,mid);
+      ctx.lineWidth=1.4;ctx.strokeStyle=accent;ctx.globalAlpha=.62;ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+    circle(end,mid,9,accent,paper);
+    ctx.fillStyle=paper;ctx.textAlign="center";ctx.textBaseline="middle";ctx.font="bold 12px system-ui";
+    ctx.fillText("✓",end,mid);
+  }
   circle(12,mid,5,paper,ink);
-  circle(w-12,mid,5,rows.every(r=>r.status==="completed")?colors[0]:paper,ink);
+  circle(X(1),mid,5,rows.every(r=>r.status==="completed")?colors[0]:paper,ink);
   if(rows.length>limit&&!compact){
     ctx.fillStyle=ink;ctx.font="bold 13px Consolas";ctx.textAlign="right";ctx.fillText("+"+(rows.length-limit),w-8,h-13);
   }

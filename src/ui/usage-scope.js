@@ -37,7 +37,7 @@ export function usageScope(app,raw,refresh){
       const data=await r.json();
       if(serial===key)history=data.turns;
     }).catch(()=>{if(serial===key)failed=true}).finally(()=>{
-      if(serial===key&&s.stageView==="telemetry")refresh();
+      if(serial===key&&!app.els.telemetryView.hidden)refresh();
     });
   }
   if(previousGroup!==s.activeGroupId){scope="";previousGroup=s.activeGroupId}

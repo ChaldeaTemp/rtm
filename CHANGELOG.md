@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-18
+
+### Workbench and workflows
+
+- The light and dark terminal workbench includes a live delegation graph, global search,
+  slash commands and a collaboration drawer. The flow graph stays within its panel at high DPI.
+- Classic shows active tasks as woven lines. Focus mode keeps ongoing work in view and gathers
+  returned results on the right. Direct workbench tasks now appear alongside scheduled tasks.
+- Open workflows, usage and files from the Classic toolbar without leaving the conversation.
+  The current workflow appears as a card in the lead's conversation. Workflow tabs use step
+  titles, with a separate review label and searchable internal names.
+- Opening a conversation jumps to its newest message. Scrolling back keeps your place while
+  updates arrive. Task progress stays visible above the conversation.
+- Read linked project files and artifacts and inspect usage by session with a daily heatmap.
+- Updated the app icon, including the Windows shortcut and notification variant.
+
+### Task setup
+
+- Start with a lead and choose which subagents may be used. An optional task model allowlist
+  applies to the lead, delegated sessions and workflow steps.
+- Restore supported ACP sessions after idle release and restart. Agent support varies.
+- Windows limits each MiMo process tree to 3 GiB by default. Set `RTM_MIMO_MEMORY_MB`
+  to an integer from 512 to 16384 to change the limit.
 
 ### Data
 

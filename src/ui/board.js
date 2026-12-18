@@ -1,3 +1,4 @@
+import { homeCards } from "./task-view.js";
 import { chooseDelegates, delegateLabel } from "./delegates.js";
 import { chooseTaskModels, modelLimitLabel, modelOptionsForLead } from "./task-models.js";
 import { apiFetch, displayTaskTitle, getLocale, t, th } from "./i18n.js";
@@ -475,8 +476,9 @@ function getWaitingReason(card) {
 }
 
 function getBoardCards() {
-  const cards = getHubState().boardCards;
-  return Array.isArray(cards) ? cards : [];
+  const state = getHubState();
+  if (currentSkin() === "roundtable") return state.boardCards || [];
+  return homeCards(state, getApp().isGroupBusy);
 }
 
 function getColumnKey(card) {
@@ -496,6 +498,8 @@ function openInWorkbench(card, reason) {
 }
 
 function getCardActions(card, columnKey) {
+  // Only published tasks accept scheduler actions.
+  if (card.workbenchOnly) return [];
   const status = card.board.status;
   const cancel = { action: "cancel", label: t("boardActionCancel"), cls: "is-secondary" };
   if (status === "delivered") {
@@ -629,6 +633,7 @@ function createCardElement(card, columnKey) {
 }
 
 const SIMPLE_COLUMN_LABELS = {
+  idle: "idle",
   queued: "boardColQueued",
   running: "boardColRunning",
   waiting: "boardColDecision",
@@ -638,6 +643,7 @@ const SIMPLE_COLUMN_LABELS = {
 };
 
 function cardHint(card, key) {
+  if (key === "idle") return tr("可继续", "Ready to resume");
   if (key === "waiting") return getWaitingBadgeInfo(card).text;
   if (key === "delivered") return t("boardReviewHint", card.board.deliverables?.length || 0);
   if (key === "failed") return card.board.failReason || t("boardFailedHint");
@@ -663,7 +669,10 @@ function createSimpleCard(card, key, pick) {
     <span class="board-simple-card-hint">${escapeHtml(cardHint(card, key))}</span>
   `;
   button.addEventListener("click", () => {
-    if (selectedTask === card.groupId) pick(card.groupId, button);
+    if (selectedTask === card.groupId && card.workbenchOnly) {
+      if (dom.overlay.open) closeBoardOverlay();
+      openInWorkbench(card, card.waitingReason);
+    } else if (selectedTask === card.groupId) pick(card.groupId, button);
     else {
       selectedTask = card.groupId;
       renderColumns();
@@ -968,7 +977,7 @@ function handleOverlayClick(event) {
   if (!card) return;
   if (ui === "workbench") {
     closeBoardOverlay();
-    openInWorkbench(card);
+    openInWorkbench(card, card.waitingReason);
     return;
   }
   if (BOARD_STATE.actionBusyIds.has(card.groupId)) return;
@@ -1003,13 +1012,16 @@ function renderTopbar() {
   const archiveBtn = document.getElementById("boardArchiveBtn");
   if (archiveBtn) archiveBtn.textContent = t("archivedTaskCount", [...(state.taskGroups?.values() || [])].filter((g) => g.archived).length);
   const cards = getBoardCards();
-  const activeRunningCount = cards.filter((c) => c?.board?.status === "running" && !c?.waiting).length;
+  const running = cards.filter(c => c.board.status === "running" && !c.waiting);
+  const scheduled = running.filter(c => !c.workbenchOnly).length;
   const maxParallel = Number(state.settings?.boardParallel) || 2;
 
   if (dom.titleEl) dom.titleEl.textContent = currentSkin()==="classic" ? "RoundTable Meeting" : t("taskBoard");
   if (dom.slotsPill) {
-    dom.slotsPill.textContent = t("boardRunningSlots", activeRunningCount, maxParallel);
-    dom.slotsPill.classList.toggle("is-active", activeRunningCount > 0);
+    dom.slotsPill.textContent = cards.some(c => c.workbenchOnly)
+      ? tr("运行中 ", "Running ") + running.length + tr(" · 调度 ", " · Slots ") + scheduled + " / " + maxParallel
+      : t("boardRunningSlots", scheduled, maxParallel);
+    dom.slotsPill.classList.toggle("is-active", running.length > 0);
   }
   if (dom.memPill) {
     const mem = state.memory;
@@ -1096,9 +1108,20 @@ function renderTerminalBoard(cards) {
   renderActivity();
 }
 
+let homeStateKey = "";
+function directStateKey(cards) {
+  return JSON.stringify(cards.filter(c => c.workbenchOnly).map(c => [c.groupId,c.board.status,c.waitingReason]));
+}
 function renderActivity() {
-  if (currentSkin()==="classic" && dom.screen && !dom.screen.hidden) {scenes.classic.render();return}
-  if (!dom.termView || dom.screen.hidden || !dom.screen.classList.contains("board-simple")) return;
+  if (!dom.screen || dom.screen.hidden || currentSkin() === "roundtable") return;
+  // Workbench turns can change category without a board_updated event.
+  if (directStateKey(getBoardCards()) !== homeStateKey) {
+    renderTopbar();
+    renderColumns();
+    return;
+  }
+  if (currentSkin()==="classic") {scenes.classic.render();return}
+  if (!dom.termView || !dom.screen.classList.contains("board-simple")) return;
   const card = getBoardCards().find(c => c.groupId === selectedTask);
   if (!card) {
     dom.termView.textContent = getBoardCards().length ? t("boardNoFilterMatches") : tr("从下方发布第一个任务。","Publish a task below to get started.");
@@ -1124,6 +1147,7 @@ function renderActivity() {
 
 function renderColumns() {
   if (!dom.columnsWrap) return;
+  homeStateKey = directStateKey(getBoardCards());
   const scene = activeScene();
   if (scene) {
     scene.render();
@@ -1139,6 +1163,7 @@ function renderColumns() {
   }
 
   const buckets = {
+    idle: [],
     queued: [],
     running: [],
     waiting: [],
@@ -1155,6 +1180,7 @@ function renderColumns() {
     { key: "waiting", label: t(simple ? "boardColDecision" : "boardColWaiting"), items: buckets.waiting },
     { key: "delivered", label: t(simple ? "boardColReview" : "boardColDelivered"), items: buckets.delivered, doneItems: buckets.done },
     { key: "failed", label: t("boardColFailed"), items: buckets.failed },
+    ...(buckets.idle.length ? [{ key:"idle", label:tr("可继续","Ready to resume"), items:buckets.idle }] : []),
   ];
 
   const scrollPositions = new Map();
@@ -1235,10 +1261,11 @@ function renderColumns() {
   if (simple && activeColumn) {
     const column = dom.columnsWrap.querySelector(`[data-column="${activeColumn.dataset.column}"]`);
     const groupId = active.dataset.boardTask;
-    const replacement = groupId ? column.querySelector(`[data-board-task="${CSS.escape(groupId)}"]`)
-      : active.matches("summary") ? column.querySelector("summary") : null;
+    // A direct conversation moves between columns, and the idle column can disappear.
+    const replacement = groupId ? dom.columnsWrap.querySelector(`[data-board-task="${CSS.escape(groupId)}"]`)
+      : active.matches("summary") ? column?.querySelector("summary") : null;
     replacement?.focus({ preventScroll: true });
-    if (!replacement || document.activeElement !== replacement) column.focus({ preventScroll: true });
+    if (!replacement || document.activeElement !== replacement) column?.focus({ preventScroll: true });
   }
   if (simple) renderBoardOverlay(cards);
 }

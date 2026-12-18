@@ -863,10 +863,14 @@ async function main(): Promise<void> {
     const retriedWf = await waitFor(
       async () => {
         const r = await fetch(`${url}/api/workflows?groupId=${encodeURIComponent(grpWf)}`);
-        return (await r.json()) as { workflow: { status: string; steps: Array<{ id: string; status: string }> } };
+        return (await r.json()) as { workflow: { status: string; steps: Array<{ id: string; status: string; taskId: string }> } };
       },
       (data) => data.workflow.status === "completed",
     );
+    const retryStep = retriedWf.workflow.steps.find((s) => s.id === "step2")!;
+    const retryStatus = await fetch(`${url}/api/peer/status?taskId=${encodeURIComponent(retryStep.taskId)}`);
+    const retryTask = (await retryStatus.json()) as { task: { workflowStep?: { name: string } } };
+    assert.equal(retryTask.task.workflowStep?.name, "步骤二");
     assert.equal(retriedWf.workflow.steps.find((s) => s.id === "step1")?.status, "completed");
     assert.equal(retriedWf.workflow.steps.find((s) => s.id === "step2")?.status, "completed");
     assert.equal(

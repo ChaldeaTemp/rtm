@@ -98,11 +98,16 @@ body.dark[data-skin="classic"]{--loom-accent:#79d9b4;--loom-amber:#ffb67d}
 .loom-track [data-cb-command=detail].waiting,.loom .decision{color:var(--loom-amber)}
 .loom-track .loom-art{position:relative;padding:0}
 .loom-track .loom-art canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
-.loom-children{grid-column:1/-1;overflow:auto;max-height:0;transition:max-height .45s}
-.loom-track.is-focus .loom-children{max-height:75px;border-top:1px solid var(--loom-line)}
-.loom-children button{flex:1 0 175px;padding:8px 1.5%;font-size:13px}
-.loom-children button+button{border-left:1px dotted var(--loom-line)}
-.loom-children small{margin-top:4px}
+.loom-track{position:relative}
+.loom-output{min-width:0;display:flex;flex-direction:column;justify-content:center}
+.loom-output button{width:100%;text-overflow:ellipsis;white-space:nowrap}
+.loom-output button[data-cb-command=streams]{font-size:13px;color:var(--loom-accent);padding-block:5px;border-top:1px dotted var(--loom-line)}
+.loom-children[hidden],.loom-output [hidden]{display:none}
+.loom-track .loom-children:not([hidden]){display:block;position:absolute;z-index:4;right:12%;top:50%;transform:translateY(-50%);width:min(395px,84%);max-height:94%;overflow:auto;border:1px solid var(--loom-line);background:var(--bg);box-shadow:var(--shadow-md)}
+.loom-children button{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:10px 12px;font-size:13px}
+.loom-children button+button{border-top:1px dotted var(--loom-line)}
+.loom-children b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.loom-children small{grid-column:1/-1}
 .has-focus .loom-track:not(.is-focus){flex:0 0 55px}
 .has-focus .loom-track.is-focus{flex:1 0 224px}
 .has-focus .loom-track:not(.is-focus) strong{font-size:14px;margin:0}
@@ -345,3 +350,8 @@ body.dark[data-skin="classic"]{--loom-accent:#79d9b4;--loom-amber:#ffb67d}
 @media (max-width: 1100px) {
   .cb-footnote { display: none; }
 }
+
+.loom.loom-focused .loom-lists,.loom-quick:empty{display:none}
+.loom-quick{display:flex;gap:6px;color:var(--loom-amber)}
+.loom-output button[data-cb-command=streams] span{display:inline}
+@media(max-width:1100px){.loom-output button[data-cb-command=streams] span{display:none}}

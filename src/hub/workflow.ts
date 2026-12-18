@@ -68,6 +68,7 @@ export interface WorkflowDeps {
     agent: AgentId;
     prompt: string;
     session: string;
+    workflowStep: NonNullable<TaskRecord["workflowStep"]>;
     cwd?: string;
     model?: string;
     effort?: string;
@@ -487,6 +488,7 @@ export class WorkflowManager {
             "Fix the issue reported by the step gate above, verify your changes in the workspace, and reply again.",
           ].join("\n") + STATUS_INSTRUCTION,
         session: `wf-${step.id}`,
+        workflowStep: { name: step.name },
         isolateWorktree: Boolean(step.isolateWorktree),
         contextRefs: [],
         upstreamStepIds: [],
@@ -582,6 +584,7 @@ export class WorkflowManager {
       cwd: step.worktreePath,
       prompt,
       session: `wf-${step.id}-review`,
+      workflowStep: { name: step.name, review: true },
       isolateWorktree: false,
       contextRefs: step.contextRefs ?? [],
       upstreamStepIds: [],
@@ -633,6 +636,7 @@ export class WorkflowManager {
           "</review>",
         ].join("\n") + STATUS_INSTRUCTION,
       session: `wf-${step.id}`,
+      workflowStep: { name: step.name },
       isolateWorktree: Boolean(step.isolateWorktree),
       contextRefs: [],
       upstreamStepIds: [],
@@ -832,6 +836,7 @@ export class WorkflowManager {
             // Background and upstream results travel as context, not inside the step prompt.
             prompt: `${step.prompt}${step.retryGuidance ? `\n\n<lead_guidance>\nAn earlier attempt at this step did not succeed. The lead's guidance for this attempt:\n${step.retryGuidance}\n</lead_guidance>` : ""}${STATUS_INSTRUCTION}`,
             session: `wf-${step.id}`,
+            workflowStep: { name: step.name },
             isolateWorktree: Boolean(step.isolateWorktree),
             contextRefs: step.contextRefs ?? [],
             upstreamStepIds: deps.map((d) => d.id),

@@ -477,6 +477,7 @@ function renderTelemetryPanel() {
   const cacheRate = cacheBase > 0 ? Math.round((totals.cachedReadTokens / cacheBase) * 100) : 0;
 
   const agentCards = allTelemetryAgents
+    .filter(ag => !container.closest(".cd-tool-panel") || telemetry.byAgent?.[ag]?.turns > 0)
     .map((ag) => {
       const t = telemetry.byAgent?.[ag] || { turns: 0, inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 0, costUsd: 0 };
       const aCacheBase = t.inputTokens + t.cachedReadTokens;
@@ -645,7 +646,7 @@ function renderTelemetryPanel() {
   container.innerHTML = `
     <div class="panel-sec-head">
       <div class="panel-sec-title">${th("tokenUsage")}</div>
-      <div class="panel-sec-sub"></div>
+      <div class="panel-sec-sub">${container.closest(".cd-tool-panel") ? esc(fmtTok(totals.totalTokens)) + " tokens" : ""}</div>
     </div>
 
     ${view.controls}
@@ -1101,6 +1102,23 @@ async function wfConfirmMemory() {
   });
 }
 
+// The chat card represents the saved draft. Never silently publish local editor changes.
+async function publishDraft(groupId, updatedAt) {
+  if (app.STATE.activeGroupId !== groupId || !(await wfConfirmMemory())) return;
+  const wf = app.STATE.workflows.get(groupId);
+  if (app.STATE.activeGroupId !== groupId || app.STATE.taskGroups.get(groupId)?.archived) return;
+  if (wf?.status !== "draft" || wf.updatedAt !== updatedAt || wfDraft(groupId).dirty || wfContextDraft(groupId).dirty) {
+    app.setStageView("workflow");
+    return;
+  }
+  try {
+    await wfPost("/api/workflows/run", {groupId});
+    app.workflowPublished(groupId);
+  } catch (err) {
+    await app.showConfirmModal({ title:t("workflowDidNotRun"), message:err.message, confirmText:t("ok") });
+  }
+}
+
 async function wfRunAction(groupId, action) {
   try {
     if (action === "save") await wfSave(groupId);
@@ -1116,6 +1134,8 @@ async function wfRunAction(groupId, action) {
     } else if (action === "resume") {
       await wfPost("/api/workflows/resume", { groupId });
     } else if (action === "cancel") await wfPost("/api/workflows/cancel", { groupId });
+    if (["run","retry","resume"].includes(action) && app.els.workflowView.closest(".cd-tool-panel"))
+      app.workflowPublished(groupId);
   } catch (err) {
     await app.showConfirmModal({ title: t("workflowDidNotRun"), message: err.message, confirmText: t("ok") });
   }
@@ -1413,7 +1433,7 @@ function wfRenderEffortOptionsHtml(selectedVal) {
     seen.add(opt);
     html += `<option value="${opt}" ${selectedVal === opt ? "selected" : ""}>${opt}</option>`;
   }
-  if (!group?.modelAllowlist && selectedVal && !seen.has(selectedVal)) {
+  if (selectedVal && !seen.has(selectedVal)) {
     html += `<option value="${esc(selectedVal)}" selected>${esc(selectedVal)}</option>`;
   }
   return html;
@@ -1432,7 +1452,7 @@ function wfRenderModelOptionsHtml(agentId, selectedVal) {
     const label = m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
     html += `<option value="${esc(m.id)}" ${selectedVal === m.id ? "selected" : ""}>${esc(label)}</option>`;
   }
-  if (selectedVal && !seen.has(selectedVal)) {
+  if (!group?.modelAllowlist && selectedVal && !seen.has(selectedVal)) {
     html += `<option value="${esc(selectedVal)}" selected>${esc(selectedVal)}</option>`;
   }
   return html;
@@ -2581,12 +2601,12 @@ if (app) {
         renderResourcesPanel();
       }
     }
-    if (app.STATE.stageView === "telemetry") {
+    if (!app.els.telemetryView.hidden) {
       renderTelemetryPanel();
-    } else if (app.STATE.stageView === "workflow") {
+    } else if (!app.els.workflowView.hidden) {
       renderWorkflowPanel();
     }
-    if (app.STATE.stageView !== "workflow") wfClosePopover();
+    if (app.els.workflowView.hidden) wfClosePopover();
   };
   app.onResourcesUpdated = () => {
     void fetchResources();
@@ -2595,6 +2615,8 @@ if (app) {
 }
 
 window.HUB_PANELS = {
+  closeWorkflowPopover: wfClosePopover,
+  publishDraft,
   fetchResources,
   renderResourcesPanel,
   onModelsUpdated: (agentId) => {
