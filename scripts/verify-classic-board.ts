@@ -6,6 +6,7 @@ import {
   buildClassicModel,
   categoryIndex,
   classicCategory,
+  classicLaneRows,
   summarizeAgents,
   summarizeMcp,
   summarizeResources,
@@ -25,6 +26,19 @@ const card = (id: string, status: string, extra: Json = {}, board: Json = {}): J
   groupId: id, title: id, cwd: extra.cwd ?? "D:/a", leadAgent: "codex", waiting: false,
   board: { status, brief: id, queuedAt: board.queuedAt ?? ++at, rejectCount: 0, ...board }, ...extra,
 });
+
+console.log("=== Overview and focus lanes ===");
+const history = [...Array(5).fill("cancelled"), ...Array(37).fill("completed")].map(status => ({ status }));
+const liveChild = { status: "running" };
+const lane = classicLaneRows([...history, liveChild]);
+check("five early cancellations cannot crowd out the live session",
+  lane.current.length === 1 && lane.current[0] === liveChild);
+check("all 43 sessions remain in the list with 37 returns",
+  lane.ordered.length === 43 && lane.ordered.filter(r => r.status === "completed").length === 37);
+const mixedLane = classicLaneRows([{status:"queued"}, {status:"failed"}, {status:"waiting"}, liveChild, {status:"idle"}]);
+check("narrow lanes show running and waiting before queued work",
+  mixedLane.current.map(r => r.status).join() === "running,waiting,queued");
+check("history alone leaves the lane to the lead", classicLaneRows(history).current.length === 0);
 
 console.log("=== Classification ===");
 const mixed = [

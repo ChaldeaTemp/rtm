@@ -1,6 +1,6 @@
 import { activity, esc, statusLabel, tr } from "./terminal-flow.js";
 import { getLocale,t,th } from "./i18n.js";
-import { ATTENTION_REASONS,attentionReason,buildClassicModel,summarizeAgents,summarizeMcp,summarizeResources } from "./board-classic-model.js";
+import { ATTENTION_REASONS,attentionReason,buildClassicModel,classicLaneRows,summarizeAgents,summarizeMcp,summarizeResources } from "./board-classic-model.js";
 import { paintLoom } from "./loom.js";
 
 const GROUP_LABEL = { queued: "boardColQueued", running: "boardColRunning", attention: "classicAttention" };
@@ -179,14 +179,11 @@ export function createClassicBoard(api) {
       fill(streams,`<span>${tr("已回传 ","Returned ")}</span>${done} / ${rows.length} ▾`);
       streams.title=tr("查看全部子会话","All child sessions");
       if(streams.hidden){extra.hidden=true;streams.setAttribute("aria-expanded","false")}
-      // Focus uses the available line slots for live work, not older completed turns.
-      const priority={running:0,waiting:1,queued:2,failed:3,cancelled:4,idle:5,completed:6};
-      const ordered=focus?[...rows].sort((a,b)=>(priority[a.status]??4)-(priority[b.status]??4)):rows;
-      const current=ordered.filter(row=>["running","waiting","queued"].includes(row.status));
-      const leadOnly=!rows.length || (!current.length && (focus||card.workbenchOnly&&!idle));
+      const {ordered,current}=classicLaneRows(rows);
+      const leadOnly=!current.length;
       if(leadOnly) main.text=idle?summary:state.sessions.get(main.sessionKey)?.lastTool||summary;
       if(focus&&done>0&&(!item.focus||done>item.returned))item.foldAt=elapsed;
-      Object.assign(item,{focus,idle,compact:!!focused&&!focus,rows:leadOnly?[main]:focus?current:rows,
+      Object.assign(item,{focus,idle,compact:!!focused&&!focus,rows:leadOnly?[main]:current,
         returned:done,warning,mainOnly:leadOnly});
       fill(extra,focus?ordered.map(row=>{
         const rec=state.sessions.get(row.sessionKey);

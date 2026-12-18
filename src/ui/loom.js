@@ -15,8 +15,7 @@ export function paintLoom(item,time) {
   const colors=dark?["#63ceab","#f8af75","#95bcf3","#c8abd9","#d7c770"]:["#00694f","#ad541e","#325f90","#825481","#887326"];
   const ink=dark?"#e2ecdf":"#1b2b22",paper=dark?"#1c241e":"#f8f7f0";
   const limit=focus?5:w<460?2:w<730?3:5;
-  const order=[...rows].sort((a,b)=>Number(["completed","idle"].includes(a.status))-Number(["completed","idle"].includes(b.status)));
-  const list=order.slice(0,limit);
+  const list=rows.slice(0,limit);
   const fold=focus&&item.returned>0&&w>195;
   const mid=h/2,pi=Math.PI,len=w-24-(fold?Math.min(114,w*.15):0),X=u=>12+len*u;
   const slots=Math.ceil(list.length/2);

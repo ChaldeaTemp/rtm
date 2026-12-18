@@ -5,6 +5,15 @@ export const CLASSIC_GROUPS = ["queued", "running", "attention"];
 export const ATTENTION_REASONS = ["decision", "failed"];
 export const PREVIEW_SLOTS = 2;
 
+const lanePriority = { running: 0, waiting: 1, queued: 2, failed: 3, cancelled: 4, idle: 5, completed: 6 };
+
+// Both views draw only live work. The full list is still used for drill-down and counts.
+export function classicLaneRows(rows) {
+  const ordered = [...rows].sort((a, b) => (lanePriority[a.status] ?? 4) - (lanePriority[b.status] ?? 4));
+  const current = ordered.filter(row => ["running", "waiting", "queued"].includes(row.status));
+  return { ordered, current };
+}
+
 /** Same priority as board.js getWaitingReason(): the server's waitingReason wins. */
 export function waitingReasonOf(card) {
   return card.waitingReason || (card.board.interrupted ? "interrupted" : card.board.stalled ? "stalled" : "question");
