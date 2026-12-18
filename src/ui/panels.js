@@ -460,6 +460,13 @@ function renderTelemetryPanel() {
   const container = app.els.telemetryView;
   if (!container) return;
 
+  // Replacing the panel while the user navigates the scope tree would close it.
+  const picker = container.querySelector(".usage-picker[open]");
+  if (picker && picker.dataset.group === app.STATE.activeGroupId) {
+    picker.dataset.pending = "1";
+    return;
+  }
+
   const esc = app.escapeHtml;
   const fmtTok = app.formatTokens;
   const enabledAgentIds = (app.getEnabledAgents?.() || []).map((a) => a.agent);

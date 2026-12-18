@@ -183,6 +183,7 @@ function mount(actions){
   document.addEventListener("keydown",e=>{
     if(!active()||els.workbench.hidden||document.querySelector("dialog[open]"))return;
     if(e.key==="Escape"){
+      if(e.target.closest?.(".usage-picker[open]"))return;
       if(document.querySelector(".alma-modal-backdrop:not([hidden])"))return;
       if(document.getElementById("wfPopover")){e.preventDefault();return}
       if(!panel.hidden){e.preventDefault();panel.querySelector("[data-desk=dismiss]").click()}

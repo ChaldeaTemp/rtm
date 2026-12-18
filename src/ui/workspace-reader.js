@@ -63,6 +63,18 @@ function clean(raw) {
   if (/^file:/i.test(path)) return path;
   try {return decodeURIComponent(path)} catch {return path}
 }
+// A running source checkout can serve a newer reader before the hub has restarted.
+function legacyFolder(path, sessionKey, groupId) {
+  const {sessions,taskGroups}=window.HUB_APP.STATE;
+  const session=sessions.get(sessionKey);
+  const cwd=(session?.groupId===groupId && session.effectiveCwd) || taskGroups.get(groupId)?.cwd;
+  const local=path.replace(/\\/g,"/");
+  const full=/^(?:[a-z]:)?\//i.test(local) ? local : cwd && cwd.replace(/\\/g,"/").replace(/\/+$/,"")+"/"+local;
+  if (!full || !/^(?:[a-z]:)?\/(?!\/)/i.test(full) || /[:\x00-\x1f]/.test(full.replace(/^[a-z]:/i,""))) return;
+  const dir=full.slice(0,full.lastIndexOf("/")+1).replace(/\/(?:\.\/)+/g,"/");
+  return /^[a-z]:/i.test(dir) ? dir.replace(/\//g,"\\") : dir;
+}
+
 export async function previewFile(raw, sessionKey, groupId=window.HUB_APP.STATE.activeGroupId) {
   const path = clean(raw);
   const dialog = document.createElement("dialog");
@@ -84,6 +96,20 @@ export async function previewFile(raw, sessionKey, groupId=window.HUB_APP.STATE.
     try {
       const r=await apiFetch("/api/workspace/reveal?"+query,{method:"POST",signal:ctl.signal});
       const result=await r.json();
+      if (r.status===404 && result.error==="Not found: POST /api/workspace/reveal") {
+        const dir=legacyFolder(path,sessionKey,groupId);
+        notice.textContent=tr("当前服务版本较旧。请等任务结束后完全退出并重新打开 RTM，再使用文件定位。","Wait for tasks to finish, then fully quit and reopen RTM to enable Show in folder.");
+        notice.hidden=false;
+        if (dir) {
+          notice.textContent+=" "+dir;
+          reveal.textContent=tr("复制所在目录","Copy folder path");
+          reveal.onclick=async()=>{
+            try { await navigator.clipboard.writeText(dir); reveal.textContent=tr("已复制目录","Folder copied"); }
+            catch { notice.textContent=tr("请手动复制目录路径 ","Copy the folder path manually ")+dir; }
+          };
+        } else reveal.hidden=true;
+        return;
+      }
       if (!r.ok||!result.ok) throw new Error(result.error||r.statusText);
     } catch (err) {
       notice.textContent=tr("无法打开所在目录 · ","Cannot open folder · ")+err.message;

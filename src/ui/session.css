@@ -20,7 +20,25 @@
 .delegate-dialog small{margin-left:auto;color:var(--accent)}
 .delegate-dialog input{accent-color:var(--accent)}
 .usage-scope,.usage-heat header{display:flex;align-items:center;gap:12px;justify-content:space-between}
-.usage-scope select{flex:1;min-width:0;background:var(--bg-elevated);color:var(--ink);border:1px solid var(--line-strong);padding:7px}
+.usage-scope{position:relative;flex:none}
+.usage-scope>.alma-btn{flex:none}
+.usage-picker{flex:1;min-width:0;color:var(--ink);font:13px var(--ui)}
+.usage-picker :is(summary,button){cursor:pointer;display:flex;align-items:center;gap:8px;min-height:32px;padding:5px 10px;list-style:none}
+.usage-picker summary::-webkit-details-marker{display:none}
+.usage-picker span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.usage-picker>summary,.usage-options{border:1px solid var(--line-strong);background:var(--bg-elevated);border-radius:var(--r-sm)}
+.usage-picker>summary::after,.usage-options summary::before{content:"";width:6px;height:6px;flex:none;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.usage-picker>summary::after,.usage-options details[open]>summary::before{transform:rotate(45deg) translate(-1px,-1px)}
+.usage-picker[open]>summary::after{transform:rotate(225deg)}
+.usage-options{position:absolute;inset:calc(100% + 4px) 0 auto;z-index:10;max-height:min(46vh,390px);overflow:auto;overscroll-behavior:contain;box-shadow:var(--shadow-md)}
+.usage-options summary{font-weight:600;border-top:1px solid var(--line);background:var(--bg)}
+.usage-options button{width:100%;border:0;background:none;color:inherit;font:inherit}
+.usage-options details>button{padding-left:24px}
+.usage-options section{margin:2px 0 6px 30px;border-left:1px solid var(--line-strong)}
+.usage-options section>small{display:block;padding:4px 10px}
+.usage-options small{font:12px var(--mono);color:var(--muted)}
+.usage-options :is(button,summary):is(:hover,:focus-visible),.usage-options button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
+.usage-options button[aria-pressed=true]::after{content:"✓"}
 .usage-scope+small,.usage-heat output{font:12px var(--ui);color:var(--muted)}
 .usage-heat{margin:14px 0 20px;padding:14px;background:var(--bg-elevated);border:1px solid var(--line);font:13px var(--mono)}
 .usage-heat>div{display:grid;grid-template-columns:repeat(28,minmax(0,1fr));gap:4px;margin:10px 0}
