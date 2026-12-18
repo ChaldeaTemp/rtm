@@ -1470,6 +1470,23 @@ function wfClosePopover() {
   document.querySelectorAll(".wf-node.selected").forEach((n) => n.classList.remove("selected"));
 }
 
+// 折叠区和窗口尺寸变化后都要重新贴靠。长内容由浮窗内部滚动。
+function wfPositionPopover() {
+  const pop = document.getElementById("wfPopover");
+  if (!pop) return;
+  const node = document.querySelector(".wf-node.selected");
+  if (!node) return;
+  const rect = node.getBoundingClientRect();
+  const margin = 12;
+  const maxLeft = window.innerWidth - pop.offsetWidth - margin;
+  const maxTop = window.innerHeight - pop.offsetHeight - margin;
+  const right = rect.right + margin;
+  const left = right <= maxLeft ? right : rect.left - pop.offsetWidth - margin;
+  pop.style.left = `${Math.max(margin, Math.min(left, maxLeft))}px`;
+  pop.style.top = `${Math.max(margin, Math.min(rect.top, maxTop))}px`;
+}
+window.addEventListener("resize", wfPositionPopover);
+
 // 明细浮窗：草稿状态下可编辑，运行中只读。贴着被点的节点出现，不遮住它
 function wfOpenPopover(ctx, stepId) {
   const { group, draft, server, running, showResults, agents, steps } = ctx;
@@ -1480,7 +1497,8 @@ function wfOpenPopover(ctx, stepId) {
     : []);
   const previousScroll = previous?.dataset.stepKey === popoverKey ? previous.scrollTop : 0;
   previous?.remove();
-  const sectionAttrs = (key) => `class="wf-pop-section" data-wf-section="${key}"${openSections.has(key) ? " open" : ""}`;
+  const sectionAttrs = (key, className = "wf-pop-section") =>
+    `class="${className}" data-wf-section="${key}"${openSections.has(key) ? " open" : ""}`;
   const esc = app.escapeHtml;
   const index = steps.findIndex((s) => s.id === stepId);
   const step = steps[index];
@@ -1679,7 +1697,7 @@ function wfOpenPopover(ctx, stepId) {
       return `<div class="wf-pop-block">
         <label>${th("wfNodeGate")}</label>
         ${pills.length > 0 ? `<div class="wf-deps">${pills.join("")}</div>` : ""}
-        ${live?.gateNotes ? `<details class="wf-review-notes wf-gate-notes"><summary>${th("wfGateFeedback")}</summary><pre>${esc(live.gateNotes)}</pre></details>` : ""}
+        ${live?.gateNotes ? `<details ${sectionAttrs("gateNotes", "wf-review-notes wf-gate-notes")}><summary>${th("wfGateFeedback")}</summary><pre>${esc(live.gateNotes)}</pre></details>` : ""}
       </div>`;
     })()}
     ${(() => {
@@ -1691,7 +1709,7 @@ function wfOpenPopover(ctx, stepId) {
         const modelTag = review.model ? `<span class="wf-mini-tag is-model" title="${esc(review.model)}">${esc(review.model)}</span>` : "";
         const effortTag = review.effort ? `<span class="wf-mini-tag is-effort" title="${esc(review.effort)}">${esc(review.effort)}</span>` : "";
         return `<div class="wf-pop-block"><label>${th("review")}</label><div class="wf-deps"><span class="origin-tag">${th("reviewerUpToRounds", review.agent, review.maxRounds, round)}</span>${modelTag}${effortTag}</div>${
-          live?.reviewNotes ? `<details class="wf-review-notes"><summary>${th("reviewFeedback")}</summary><pre>${esc(live.reviewNotes)}</pre></details>` : ""
+          live?.reviewNotes ? `<details ${sectionAttrs("reviewNotes", "wf-review-notes")}><summary>${th("reviewFeedback")}</summary><pre>${esc(live.reviewNotes)}</pre></details>` : ""
         }</div>`;
       }
       return `<details ${sectionAttrs("review")}>
@@ -1732,7 +1750,7 @@ function wfOpenPopover(ctx, stepId) {
       const outText = wfGetStepOutputPreview(group.groupId, step.id, live.sessionKey);
       if (!outText) return "";
       const clipped = outText.length > 1600 ? t("nOpenTheSessionForTheFull", outText.slice(0, 1600)) : outText;
-      return `<details class="wf-pop-result"><summary>${th("stepOutputPreviewCharacters", outText.length)}</summary><pre class="wf-pop-result-pre">${esc(clipped)}</pre></details>`;
+      return `<details ${sectionAttrs("result", "wf-pop-result")}><summary>${th("stepOutputPreviewCharacters", outText.length)}</summary><pre class="wf-pop-result-pre">${esc(clipped)}</pre></details>`;
     })()}
     <div class="wf-pop-foot">
       ${readonly ? "<span></span>" : '<button type="button" class="alma-btn alma-btn-danger alma-btn-sm" id="wfPopRemove">' + th("deleteThisStep") + '</button>'}
@@ -1741,19 +1759,9 @@ function wfOpenPopover(ctx, stepId) {
   `;
   document.body.appendChild(pop);
 
-  // 位置：优先放在节点右侧，放不下就放左侧；上下不超出窗口
-  const positionPopover = () => {
-    const rect = nodeEl.getBoundingClientRect();
-    const pw = pop.offsetWidth;
-    let left = rect.right + 12;
-    if (left + pw > window.innerWidth - 12) left = Math.max(12, rect.left - pw - 12);
-    const top = Math.min(Math.max(12, rect.top), Math.max(12, window.innerHeight - pop.offsetHeight - 12));
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
-  };
-  positionPopover();
+  wfPositionPopover();
   pop.scrollTop = previousScroll;
-  pop.querySelectorAll("details[data-wf-section]").forEach((el) => el.addEventListener("toggle", positionPopover));
+  pop.addEventListener("toggle", wfPositionPopover, true);
 
   pop.querySelector("#wfPopClose").onclick = wfClosePopover;
   const rerenderKeepingOpen = () => {
