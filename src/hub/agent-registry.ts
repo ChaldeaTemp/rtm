@@ -237,6 +237,21 @@ export class AgentRegistry {
     return (this.modelCatalogs.get(id)?.models ?? []).map((m) => m.id);
   }
 
+  // MiMo 0.1.18 dropped the Xiaomi effort variants. Only use the exact same
+  // provider and model when the CLI confirms the old variant is gone.
+  compatibleModelId(agent: AgentId, id: string): string {
+    if (agent !== "mimo") return id;
+    const base = /^((?:xiaomi|xiaomi-token-plan-cn)\/mimo-v2\.6-(?:flash|pro(?:-ultraspeed)?))\/(?:low|medium|high)$/.exec(id)?.[1];
+    if (!base) return id;
+    const offered = this.getDiscoveredModelIds(agent);
+    return offered.includes(base) && !offered.includes(id) ? base : id;
+  }
+
+  compatibleMimoModels(ids: string[]): string[] {
+    const mapped = ids.map(id => this.compatibleModelId("mimo", id));
+    return mapped.some((id, i) => id !== ids[i]) ? [...new Set(mapped)] : ids;
+  }
+
   getAllModelCatalogs(): Record<string, AgentModelCatalog> {
     const out: Record<string, AgentModelCatalog> = {};
     const ids = new Set<string>([
@@ -341,6 +356,9 @@ export class AgentRegistry {
       });
     }
 
+    const mimo = list.find(def => def.id === "mimo");
+    if (mimo?.defaultModel) mimo.defaultModel = this.compatibleModelId("mimo", mimo.defaultModel);
+    if (mimo?.models) mimo.models = this.compatibleMimoModels(mimo.models);
     return list;
   }
 

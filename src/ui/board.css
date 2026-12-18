@@ -391,7 +391,7 @@ body.dark .board-publish-error {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-waiting) 22%, transparent);
 }
 
-.board-col-dot.is-delivered {
+.board-col-dot.is-done {
   background: var(--st-delivered);
 }
 
@@ -465,15 +465,12 @@ body.dark .board-card:focus-within {
   border-left: 3px solid var(--st-running);
 }
 
-.board-card.is-delivered:not(.is-done) {
-  border-left: 3px solid var(--st-delivered);
-}
-
 .board-card.is-failed {
   border-left: 3px solid var(--st-failed);
 }
 
 .board-card.is-done {
+  border-left: 3px solid var(--st-delivered);
   opacity: 0.78;
 }
 
@@ -703,29 +700,6 @@ body.dark .board-card-btn.is-warning {
   color: var(--ink);
 }
 
-/* Confirmed collapsible section inside Delivered column */
-.board-confirmed-details {
-  margin-top: 6px;
-  border-top: 1px dashed var(--line);
-  padding-top: 8px;
-}
-
-.board-confirmed-summary {
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  user-select: none;
-  padding: 4px 2px;
-}
-
-.board-confirmed-list {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 /* Responsive layout */
 @media (max-width: 1320px) {
   .board-columns {
@@ -798,8 +772,7 @@ body.dark .board-card-btn.is-warning {
   background: color-mix(in srgb, var(--st-waiting) 12%, transparent);
 }
 
-.board-attention-btn.is-delivered,
-.board-detail-status.is-delivered {
+.board-detail-status.is-done {
   color: var(--st-delivered);
   background: color-mix(in srgb, var(--st-delivered) 12%, transparent);
 }
@@ -988,7 +961,7 @@ body.dark .board-card-btn.is-warning {
   border-top: 2px solid var(--st-waiting);
 }
 
-.board-simple-card.is-delivered {
+.board-simple-card.is-done {
   border-top: 2px solid var(--st-delivered);
 }
 

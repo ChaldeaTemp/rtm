@@ -765,7 +765,7 @@ async function main(): Promise<void> {
   const sup = spawn(
     process.execPath,
     [path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs"), path.join(ROOT, "src", "index.ts"), "desktop", "--no-open", "--port", String(port), "--cwd", cwd],
-    { cwd: ROOT, env: { ...process.env }, stdio: "ignore", windowsHide: true },
+    { cwd: ROOT, env: { ...process.env, RTM_DISABLE_UPDATES: "1" }, stdio: "ignore", windowsHide: true },
   );
   const up = async (): Promise<boolean> => {
     try {

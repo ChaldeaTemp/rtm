@@ -44,7 +44,7 @@ export function createSessionRail(app, openAll) {
         "<strong>" +
         esc(selected.identity.name) +
         "</strong>" +
-        (selected.identity.name === label ? "" : esc(label))
+        (selected.identity.name.toLowerCase() === label.toLowerCase() ? "" : esc(label))
       : "<strong>" + esc(label) + "</strong>";
     const markup =
       "<header>" +

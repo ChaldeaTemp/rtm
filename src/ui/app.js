@@ -1,5 +1,6 @@
+import { refreshUpdates } from "./updates.js";
 import { classicDesk } from "./classic-desk.js";
-import { modelIdentity, sessionProgress } from "./session-groups.js";
+import { modelIdentity, sessionProgress, shortModelName } from "./session-groups.js";
 import { portrait, paintPortraits } from "./roundtable-portraits.js";
 import { chooseDelegates, delegateLabel, editDelegates } from "./delegates.js";
 import { taskFiles, previewFile } from "./workspace-reader.js";
@@ -9,7 +10,7 @@ import {
   apiFetch, displayMessageSender, displayMessageText, displayTaskTitle, getLanguagePreference, getLocale,
   localizeDocument, setLanguagePreference, th, t,
 } from "./i18n.js";
-import { boardStatus, isPlaceholderGroup, nextActiveGroupId, visibleTaskGroups, workflowSessionView } from "./task-view.js";
+import { boardStatus, isPlaceholderGroup, liveBoardCards, nextActiveGroupId, visibleTaskGroups, workflowSessionView } from "./task-view.js";
 
 import {
   renderMarkdown,
@@ -785,6 +786,12 @@ function applyHubSettings(settings) {
   if (boardParallel && STATE.settings.boardParallel !== undefined) {
     boardParallel.value = String(STATE.settings.boardParallel);
   }
+  const limit = document.getElementById("maxAutoLeadTurns");
+  if (limit) {
+    limit.disabled = STATE.settings.maxAutoLeadTurns === undefined;
+    limit.placeholder = limit.disabled ? t("restartForAutoTurns") : "";
+    if (limit !== document.activeElement) limit.value = String(STATE.settings.maxAutoLeadTurns ?? "");
+  }
   const parallel = document.getElementById("workflowParallelSelect");
   if (parallel && STATE.settings.workflowParallel) parallel.value = String(STATE.settings.workflowParallel);
   const idleLead = document.getElementById("idleLeadSelect");
@@ -828,6 +835,7 @@ function openSettings(tab) {
   els.settingsBackdrop.querySelectorAll("[data-settings-pane]").forEach((pane) => {
     pane.hidden = pane.dataset.settingsPane !== STATE.settingsTab;
   });
+  if (STATE.settingsTab === "general") void refreshUpdates();
   if (STATE.settingsTab === "agents") window.HUB_INTERACTIVE?.renderAgentsView?.();
   if (STATE.settingsTab === "mcp") window.HUB_MCP?.render?.();
   if (STATE.settingsTab === "resources") {
@@ -847,6 +855,7 @@ function closeSettings() {
 
 function applyLanguage() {
   localizeDocument();
+  if (!els.settingsBackdrop.hidden && STATE.settingsTab === "general") void refreshUpdates();
   if (STATE.settingsTab === "mcp" && els.settingsBackdrop && !els.settingsBackdrop.hidden) window.HUB_MCP?.rerender?.();
   document.getElementById("languageSelect").value = getLanguagePreference();
   els.themeToggleBtn.textContent = document.body.classList.contains("dark") ? t("light") : t("dark");
@@ -903,6 +912,16 @@ function initSettingsDialog() {
   if (boardParallel) boardParallel.onchange = () => void saveHubSettings({ boardParallel: Number(boardParallel.value) });
   const parallel = document.getElementById("workflowParallelSelect");
   if (parallel) parallel.onchange = () => void saveHubSettings({ workflowParallel: Number(parallel.value) });
+  const limit = document.getElementById("maxAutoLeadTurns");
+  if (limit) {
+    limit.onchange = async () => {
+      if (limit.reportValidity()) await saveHubSettings({ maxAutoLeadTurns: limit.valueAsNumber });
+      limit.value = String(STATE.settings.maxAutoLeadTurns);
+    };
+    limit.onkeydown = event => {
+      if (event.key === "Enter") limit.blur();
+    };
+  }
   const idleLead = document.getElementById("idleLeadSelect");
   if (idleLead) idleLead.onchange = () => void saveHubSettings({ idleLeadMinutes: Number(idleLead.value) });
   const idle = document.getElementById("idleSubSessionSelect");
@@ -1256,19 +1275,18 @@ function openDirsDialog(group) {
   render();
 }
 
-function renderSidebarBoardBadge() {
+function renderSidebarBoardBadge(cards) {
   if (!els.openBoardBadge) return;
-  const cards = Array.isArray(STATE.boardCards) ? STATE.boardCards : [];
-  const activeCount = cards.length;
-  const needsAttention = cards.some((c) => Boolean(c.waiting) || c.board?.status === "delivered" || c.board?.status === "failed");
+  const activeCount = cards.filter(c => c.board.status !== "done").length;
+  const needsAttention = cards.some((c) => Boolean(c.waiting) || c.board?.status === "failed");
   els.openBoardBadge.hidden = activeCount === 0;
   els.openBoardBadge.textContent = String(activeCount);
   els.openBoardBadge.classList.toggle("is-attention", needsAttention);
 }
 
-function buildSidebarBoardPillHtml(group) {
+function buildSidebarBoardPillHtml(group, cards) {
   if (!group?.board) return "";
-  const state = boardStatus(group, STATE.boardCards || []);
+  const state = boardStatus(group, cards);
   const labelKey =
     state === "queued"
       ? "boardColQueued"
@@ -1276,16 +1294,15 @@ function buildSidebarBoardPillHtml(group) {
         ? "boardColRunning"
         : state === "waiting"
           ? "boardColDecision"
-          : state === "delivered"
-            ? "boardColReview"
-            : state === "failed"
-              ? "boardColFailed"
-              : "boardColConfirmed";
+          : state === "failed"
+            ? "boardColFailed"
+            : "boardColDone";
   return `<span class="board-status-pill is-${escapeHtml(state)}" data-board-status="${escapeHtml(state)}">${th(labelKey)}</span>`;
 }
 
 function renderSidebarGroups() {
-  renderSidebarBoardBadge();
+  const boardCards = liveBoardCards(STATE, isGroupBusy);
+  renderSidebarBoardBadge(boardCards);
   const allGroups = visibleTaskGroups(STATE).sort((a, b) => a.createdAt - b.createdAt);
   const archivedCount = allGroups.filter((g) => Boolean(g.archived)).length;
   const activeCount = allGroups.length - archivedCount;
@@ -1446,7 +1463,7 @@ function renderSidebarGroups() {
     meta.className = "group-meta";
     meta.innerHTML = `
       ${agentTagHtml(group.leadAgent, `★ ${agentName(group.leadAgent)}`)}
-      ${buildSidebarBoardPillHtml(group)}
+      ${buildSidebarBoardPillHtml(group, boardCards)}
       ${group.archived ? `<span class="archived-pill">${th("archivedOn", new Date(group.archivedAt || group.updatedAt).toLocaleDateString(getLocale()))}</span>` : ""}
       ${(group.extraDirs || []).length > 0 ? `<span class="archived-pill" title="${escapeHtml(group.extraDirs.join("\n"))}">${th("moreDirs", group.extraDirs.length)}</span>` : ""}
       ${activeModel ? `<span class="model-badge-pill" title="${th("currentOrPresetModel")}">${escapeHtml(activeModel)}</span>` : ""}
@@ -2482,7 +2499,7 @@ function buildMessageElement(msg, linkedTasks) {
       ]
         .filter(Boolean)
         .join(" / ");
-      const modelPart = msg.usage.modelId ? `${escapeHtml(msg.usage.modelId.split("/").pop())}　` : "";
+      const modelPart = msg.usage.modelId ? `${escapeHtml(shortModelName(msg.usage.modelId))}　` : "";
       usageHtml = `<span class="msg-usage-pill" title="${escapeHtml(detail)}">${modelPart}${estMark}↑${formatTokens(msg.usage.inputTokens)} ↓${formatTokens(msg.usage.outputTokens)}</span>`;
     }
     let sender = agentTagHtml(msg.agent, senderLabelText(msg));
@@ -3668,7 +3685,7 @@ async function sendStreamPrompt(prompt, targetStreamKey, images = [], options = 
     if (!els.boardScreen.hidden) window.HUB_BOARD?.renderActivity();
     renderStageHeaderAndTabs();
     renderSidebarGroups();
-    if (targetStreamKey === STATE.activeStreamKey) {
+    if (targetStreamKey === STATE.activeStreamKey && !els.questionBanner?.contains(document.activeElement)) {
       els.promptInput.focus();
     }
     // 会话状态的更新可能稍晚到；稍等一下再看要不要送出排队的消息

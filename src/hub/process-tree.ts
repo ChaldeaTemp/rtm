@@ -200,7 +200,7 @@ export function resolveGenericCommand(
   // `tool.cmd`), so a name without an extension resolves to its .exe/.cmd/.bat sibling first.
   const winExts = process.platform === "win32" && !path.extname(trimmed) ? [".exe", ".cmd", ".bat"] : [];
   if (isPathLike) {
-    resolvedCmd = path.isAbsolute(trimmed) ? trimmed : path.resolve(PROJECT_ROOT, trimmed);
+    resolvedCmd = path.isAbsolute(trimmed) ? trimmed : path.resolve(process.env.RTM_INSTALL_ROOT || PROJECT_ROOT, trimmed);
     const sibling = winExts.map((ext) => `${resolvedCmd}${ext}`).find((file) => fs.existsSync(file));
     if (sibling) {
       resolvedCmd = sibling;
@@ -340,7 +340,7 @@ export function resolveAdapterCommand(agent: AgentId, customDef?: AgentDefinitio
     }
 
     const venvPython = path.join(
-      PROJECT_ROOT,
+      process.env.RTM_INSTALL_ROOT || PROJECT_ROOT,
       ".venv",
       process.platform === "win32" ? "Scripts" : "bin",
       process.platform === "win32" ? "python.exe" : "python",

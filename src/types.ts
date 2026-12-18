@@ -620,6 +620,8 @@ export interface HubSettings {
   idleSubSessionMinutes?: number;
   /** How many board tasks may run at the same time (1-8, default 2). */
   boardParallel?: number;
+  /** Consecutive hub-started lead turns per task before waiting for user input. */
+  maxAutoLeadTurns?: number;
   /** Minutes a lead session may sit idle before its agent processes are released; 0 = never (default 0). */
   idleLeadMinutes?: number;
   /** Directories used recently, newest first; offered when creating a task. */

@@ -2,7 +2,7 @@
 // The backend status machine is untouched; the three scene groups are a front-end mapping.
 
 export const CLASSIC_GROUPS = ["queued", "running", "attention"];
-export const ATTENTION_REASONS = ["decision", "review", "failed"];
+export const ATTENTION_REASONS = ["decision", "failed"];
 export const PREVIEW_SLOTS = 2;
 
 /** Same priority as board.js getWaitingReason(): the server's waitingReason wins. */
@@ -15,16 +15,15 @@ export function classicCategory(card) {
   const status = card?.board?.status;
   if (status === "queued") return "queued";
   if (status === "running") return card.waiting ? "attention" : "running";
-  if (status === "delivered" || status === "failed") return "attention";
-  if (status === "done") return "done";
+  if (status === "failed") return "attention";
+  if (status === "done" || status === "delivered") return "done";
   return null;
 }
 
-/** decision | review | failed for tasks that need the user, otherwise null. One reason per task. */
+/** decision | failed for tasks that need the user, otherwise null. One reason per task. */
 export function attentionReason(card) {
   const status = card?.board?.status;
   if (status === "running" && card.waiting) return "decision";
-  if (status === "delivered") return "review";
   if (status === "failed") return "failed";
   return null;
 }
@@ -37,7 +36,7 @@ export function buildClassicModel(cards, { project = "", projectKey = (v) => v }
   const groups = { queued: [], running: [], attention: [] };
   const done = [];
   const idle = [];
-  const reasons = { decision: 0, review: 0, failed: 0 };
+  const reasons = { decision: 0, failed: 0 };
   const seen = new Set();
   const list = Array.isArray(cards) ? cards : [];
   for (const card of list) {

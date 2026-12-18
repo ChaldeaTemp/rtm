@@ -37,12 +37,7 @@ export function nextActiveGroupId(state) {
   return visibleTaskGroups(state).find((group) => !group.archived)?.groupId || "";
 }
 
-// Workbench conversations are never queue entries. Derive their display state
-// from the same live data as the sidebar without changing the hub's board.
-export function homeCards(state, isBusy) {
-  const cards = Array.isArray(state.boardCards) ? state.boardCards : [];
-  if (!state.taskGroups) return cards;
-  const published = new Set(cards.map(c => c.groupId));
+function pendingDecisions(state) {
   const waits = new Map();
   for (const [type, requests] of [["question", state.pendingQuestions], ["permission", state.pendingPermissions]]) {
     for (const r of requests?.values() || []) {
@@ -50,6 +45,30 @@ export function homeCards(state, isBusy) {
       if (id) waits.set(id, type);
     }
   }
+  return waits;
+}
+
+// A completed report can coexist with a live follow-up, including when the
+// browser reconnects to an older hub. Never change a scheduler snapshot in place.
+export function liveBoardCards(state, isBusy, waits = pendingDecisions(state)) {
+  const cards = Array.isArray(state.boardCards) ? state.boardCards : [];
+  return cards.map(card => {
+    const { groupId, board } = card;
+    if (board.status !== "delivered" && board.status !== "done") return card;
+    const waitingReason = waits.get(groupId);
+    if (waitingReason || state.workflows?.get(groupId)?.status === "running" || isBusy(groupId)) {
+      return { ...card, workbenchOnly: true, board: { ...board, status: "running" },
+        waiting: Boolean(waitingReason), waitingReason };
+    }
+    return board.status === "done" ? card : { ...card, board: { ...board, status: "done" } };
+  });
+}
+
+export function homeCards(state, isBusy) {
+  const waits = pendingDecisions(state);
+  const cards = liveBoardCards(state, isBusy, waits);
+  if (!state.taskGroups) return cards;
+  const published = new Set(cards.map(c => c.groupId));
   const direct = [];
   for (const group of visibleTaskGroups(state)) {
     const { groupId, title, defaultTitleNumber, leadAgent, cwd, createdAt, updatedAt } = group;
@@ -70,6 +89,7 @@ export function boardStatus(group, cards) {
   const card = cards.find((item) => item.groupId === group.groupId);
   const board = card?.board || group.board;
   if (!board) return "";
+  if (board.status === "delivered") return "done";
   return board.status === "running" && (card ? card.waiting : board.interrupted || board.stalled)
     ? "waiting" : board.status;
 }

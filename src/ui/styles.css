@@ -2912,6 +2912,22 @@ body[data-skin="classic"] .composer-foot {
   color: var(--on-ink);
 }
 
+#desktopUpdates[hidden] { display: none; }
+.update-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: end; }
+.update-controls button { white-space: nowrap; }
+
+.settings-row input[type="number"] {
+  flex: none;
+  width: 88px;
+  padding: 5px 8px;
+  background-image: none;
+  cursor: text;
+}
+
+.settings-row input[type="number"]:disabled {
+  width: 180px;
+}
+
 .settings-row input[type="checkbox"] {
   width: 17px;
   height: 17px;

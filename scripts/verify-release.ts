@@ -19,8 +19,8 @@ assert.equal(visibleTaskGroups(state).length, 3, "a used default group stays vis
 const cards: any[] = ["queued", "running", "delivered", "failed", "done"].map((status) => ({ groupId: status, board: { status }, waiting: false }));
 cards.push({ groupId: "waiting", board: { status: "running" }, waiting: true });
 const scene = buildClassicModel(cards);
-assert.deepEqual([scene.groups.queued.length, scene.groups.running.length, scene.groups.attention.length, scene.done.length], [1, 1, 3, 1]);
-for (const card of cards) assert.equal(boardStatus(card, cards), card.groupId, "workbench agrees with board status");
+assert.deepEqual([scene.groups.queued.length, scene.groups.running.length, scene.groups.attention.length, scene.done.length], [1, 1, 2, 2]);
+for (const card of cards) assert.equal(boardStatus(card, cards), card.groupId === "delivered" ? "done" : card.groupId, "workbench agrees with board status");
 assert.equal(boardStatus({ groupId: "running", board: { status: "running", interrupted: true } }, cards), "running", "server card overrides stale group flags");
 
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "rtm-release-test-"));

@@ -33,11 +33,14 @@ Choose Modern, Classic or Roundtable under **Settings → General → Style**. A
 | Queued | Queue column | Queue area |
 | Executing | Running column | Running area |
 | Waiting for a question, approval or continuation | Decision column | Needs attention → Decision |
-| Agent delivered; awaiting your acceptance | Review column | Needs attention → Review |
 | Failed or cancelled | Failed column | Needs attention → Failed |
-| Accepted by you | Accepted foldout | Accepted / Finished entry |
+| Task completed | Completed column | Completed / Finished entry |
 
-The scene boards' **Unaccepted tasks** count excludes accepted deliveries; the Modern result count includes them. The workbench also lists conversation tasks, so its total can exceed the board total. Delivery, acceptance and stopping execution are separate states.
+A successful delivery report completes the task automatically. Send a follow-up in the same conversation to return it to Running. Once the follow-up and related work finish successfully, the task returns to Completed. Configured workflow review steps still apply.
+
+In **Settings → General → Automatic updates**, choose Stable (default), Preview (includes prereleases), or Off. The desktop app checks at launch and every 12 hours, or when you select Check now. RTM verifies the download and prepares a separate installation in the background. Active tasks continue. The next launch after a full exit activates the update. If startup fails, RTM restores the previous version and skips automatic retries for the failed version. Changing channels cancels a pending update.
+
+Under **Settings → General → Consecutive automatic lead turns**, enter a whole number from 1 to 100. The default is 16. Each task counts lead turns triggered by notifications such as sub-session results. At the limit, the lead pauses until your next message resets the count. Raising the limit leaves paused tasks paused.
 
 Open a task to inspect its brief and deliverables, then enter its workbench conversation. On first use, or after the last active task is archived, the workbench shows a home view with task creation, an overview and agent settings instead of the previous task.
 

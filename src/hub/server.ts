@@ -151,6 +151,8 @@ const TRANSIENT_EVENT_TYPES = new Set(["agent_chunk", "tool_event", "snapshot", 
 const TITLE_SESSION_SUFFIX = "__title";
 
 const DEFAULT_WORKFLOW_PARALLEL = 3;
+const DEFAULT_AUTO_LEAD_TURNS = 16;
+const autoLeadTurnLimit = z.number().int().min(1).max(100);
 function subPrompt(start: "new" | "restored" | "live", recap: string, context: string, text: string) {
   const prefix = (start === "new" ? recap : "") + context;
   return { prompt: prefix + text, handoffTokens: prefix ? estimateTokens(prefix) : 0 };
@@ -169,6 +171,7 @@ function loadHubSettings(): HubSettings {
       workflowParallel: clampWorkflowParallel(parsed.workflowParallel),
       idleSubSessionMinutes: clampIdleSubMinutes(parsed.idleSubSessionMinutes),
       boardParallel: clampBoardParallel(parsed.boardParallel),
+      maxAutoLeadTurns: autoLeadTurnLimit.catch(DEFAULT_AUTO_LEAD_TURNS).parse(parsed.maxAutoLeadTurns),
       idleLeadMinutes: clampIdleLeadMinutes(parsed.idleLeadMinutes),
       recentProjects: Array.isArray(parsed.recentProjects)
         ? parsed.recentProjects.filter((p) => p && typeof p.path === "string").slice(0, 20)
@@ -180,6 +183,7 @@ function loadHubSettings(): HubSettings {
       workflowParallel: DEFAULT_WORKFLOW_PARALLEL,
       idleSubSessionMinutes: DEFAULT_IDLE_SUB_MINUTES,
       boardParallel: DEFAULT_BOARD_PARALLEL,
+      maxAutoLeadTurns: DEFAULT_AUTO_LEAD_TURNS,
       idleLeadMinutes: 0,
     };
   }
@@ -233,6 +237,7 @@ function createEmptyTotals(): SessionUsageTotals {
 }
 
 export interface HubServerOptions {
+  updates?: import("../updates.js").DesktopUpdates;
   baseCwd: string;
   /** Access key for the workbench page. Defaults to RTM_UI_KEY, then the key saved in the data directory. */
   uiKey?: string;
@@ -318,9 +323,6 @@ interface LeadNotice {
 /** How long an interrupted task waits for the guidance that should follow the interruption. */
 const STEER_FOLLOW_UP_MS = 90_000;
 
-/** Hub-started lead turns in a row before it waits for the user. */
-const MAX_AUTO_LEAD_TURNS = 8;
-
 function clipMiddle(text: string, max: number): string {
   const clean = text.trim();
   if (clean.length <= max) return clean;
@@ -379,6 +381,7 @@ export class AgentHubServer {
   private readonly lastCostBySession = new Map<string, number>();
   private stateStore?: HubStateStore;
   private stopping = false;
+  private readonly updates?: import("../updates.js").DesktopUpdates;
   private progressByGroup = new Map<string, TaskProgress>();
   private readonly memory = new MemoryMonitor((status) => {
     this.broadcast({ type: "memory_status", memory: status, timestamp: Date.now() });
@@ -415,7 +418,7 @@ export class AgentHubServer {
   /** Tasks started by the workflow engine; their results are reported per workflow, not per task. */
   private readonly workflowTaskIds = new Set<string>();
   /** Lead turns started by the hub in a row, per task, since the user last wrote. */
-  private readonly autoLeadTurns = new Map<string, number>();
+  private readonly autoLeadTurns = new Map<string, number | "paused">();
   private readonly workflows = new WorkflowManager({
     dispatch: ({
       groupId,
@@ -469,7 +472,7 @@ export class AgentHubServer {
     isKnownAgent: (agent) => this.registry.isEnabledAgent(agent),
     validateModel: (id, agent, model) => {
       this.checkDelegate(id, agent);
-      resolveTaskModel(this.groups.get(id)?.modelAllowlist, agent, model);
+      this.resolveRequestedModel(this.groups.get(id)?.modelAllowlist, agent, model);
     },
     onChange: (workflow) =>
       this.broadcast({ type: "workflow_updated", workflow, timestamp: Date.now() }),
@@ -528,6 +531,7 @@ export class AgentHubServer {
     this.autoExitOnWindowClose = options.autoExitOnWindowClose ?? false;
     this.autoExitGraceMs = options.autoExitGraceMs ?? 5000;
     this.onAutoExit = options.onAutoExit;
+    this.updates = options.updates;
     // A hub that publishes itself (runtime file) keeps one key across restarts, so an open
     // window stays signed in. Throwaway hubs get a key that lives only as long as they do.
     this.auth = new HubAuth(
@@ -696,6 +700,16 @@ export class AgentHubServer {
       this.broadcast(event);
       if (permissionBoardGroupId) {
         this.refreshBoardIfRelevant(permissionBoardGroupId);
+      }
+      if (event.type === "session_updated" && event.session.role === "sub" &&
+          (event.session.status === "idle" || event.session.status === "closed" || event.session.status === "error")) {
+        const id = event.session.groupId;
+        const board = this.groups.get(id)?.board;
+        if (board?.status === "running" && board.deliveredAt !== undefined) {
+          setImmediate(() => {
+            if (this.groups.get(id)?.board === board) this.checkBoardStall(id);
+          });
+        }
       }
     });
   }
@@ -894,6 +908,9 @@ export class AgentHubServer {
   }
 
   updateSettings(patch: Partial<HubSettings>): HubSettings {
+    if (patch.maxAutoLeadTurns !== undefined) {
+      this.settings.maxAutoLeadTurns = autoLeadTurnLimit.parse(patch.maxAutoLeadTurns);
+    }
     if (typeof patch.autoTitle === "boolean") {
       this.settings.autoTitle = patch.autoTitle;
     }
@@ -1214,10 +1231,18 @@ export class AgentHubServer {
     void this.runLeadChat({ groupId: group.groupId, handoff: { from: pending.from, brief: pending.brief } }).catch(() => {});
   }
 
+  private resolveRequestedModel(list: ModelAllowlist | undefined, agent: AgentId, model?: string, preferred?: string) {
+    return resolveTaskModel(list, agent,
+      model && this.registry.compatibleModelId(agent, model.trim()),
+      preferred && this.registry.compatibleModelId(agent, preferred),
+    );
+  }
+
   private validateTaskModels(lead: AgentId, model?: string, input?: ModelAllowlist) {
     if (input === undefined) return;
     const list = ModelAllowlistSchema.parse(input);
-    resolveTaskModel(list, lead, model);
+    if (list.mimo) list.mimo = this.registry.compatibleMimoModels(list.mimo);
+    this.resolveRequestedModel(list, lead, model);
     for (const [agent, ids] of Object.entries(list)) {
       if (!this.registry.isEnabledAgent(agent)) throw new Error(`Agent ${agent} is not enabled`);
       const configured = this.registry.getDefinition(agent)?.models;
@@ -1226,6 +1251,30 @@ export class AgentHubServer {
       }
     }
     return list;
+  }
+
+  private upgradeMimoSelection(group: TaskGroup): boolean {
+    const ids = group.modelAllowlist?.mimo;
+    const selected = group.agentModels?.mimo;
+    const models = ids && this.registry.compatibleMimoModels(ids);
+    const model = selected && this.registry.compatibleModelId("mimo", selected);
+    if (models === ids && model === selected) return false;
+    if (models && group.modelAllowlist) group.modelAllowlist.mimo = models;
+    if (model && group.agentModels) group.agentModels.mimo = model;
+    return true;
+  }
+
+  private upgradeMimoSession(session: SessionRecord): boolean {
+    if (session.agent !== "mimo") return false;
+    const current = session.currentModelId;
+    const model = current && this.registry.compatibleModelId("mimo", current);
+    if (current === model && !session.modelCatalog?.models.some(m => this.registry.compatibleModelId("mimo", m.id) !== m.id)) {
+      return false;
+    }
+    const catalog = this.registry.getModelCatalog("mimo");
+    session.currentModelId = model;
+    if (catalog) session.modelCatalog = { ...catalog, currentModelId: model };
+    return true;
   }
 
   private syncGroupLeadModelFields(group: TaskGroup): void {
@@ -1273,7 +1322,7 @@ export class AgentHubServer {
     const agentModels: Record<string, string> = {};
     const agentEfforts: Record<string, string> = {};
     if (input?.leadModel?.trim()) {
-      agentModels[leadAgent] = input.leadModel.trim();
+      agentModels[leadAgent] = this.registry.compatibleModelId(leadAgent, input.leadModel.trim());
     }
     if (input?.leadEffort?.trim()) {
       agentEfforts[leadAgent] = input.leadEffort.trim();
@@ -1516,6 +1565,15 @@ export class AgentHubServer {
     if (this.workflows.get(groupId).status === "running") return;
     if ((this.leadInbox.get(groupId)?.length ?? 0) > 0) return;
 
+    // A follow-up to a completed delivery is ordinary conversation. Once
+    // its lead, delegates and workflow settle, keep the last delivery on file.
+    if (group.board.deliveredAt !== undefined) {
+      group.board.status = "done";
+      group.board.closedAt = Date.now();
+      this.boardChanged(group);
+      return;
+    }
+
     this.notifyLead(groupId, {
       boardNudge: true,
       summary: t("boardNudgeSummary"),
@@ -1571,7 +1629,8 @@ export class AgentHubServer {
           `These files do not exist: ${missing.join(", ")}. Create them or correct the list, then report again.`,
         );
       }
-      group.board.status = "delivered";
+      group.board.status = "done";
+      group.board.closedAt = now;
       group.board.summary = cleanSummary;
       group.board.deliverables = (input.deliverables ?? []).map((d) => ({ ...d }));
       group.board.deliveredAt = now;
@@ -1861,7 +1920,7 @@ export class AgentHubServer {
       throw new Error(`Unknown task group: ${groupId}`);
     }
     const targetAgent = input.agent ? this.requireKnownAgent(input.agent) : group.leadAgent;
-    resolveTaskModel(group.modelAllowlist, targetAgent, input.model);
+    this.resolveRequestedModel(group.modelAllowlist, targetAgent, input.model);
     let updatedSession: SessionRecord | undefined;
     const leadSessionKey = buildSessionKey(targetAgent, `${group.groupId}__lead`);
     const existingSession = this.pool.getSession(leadSessionKey);
@@ -1870,7 +1929,7 @@ export class AgentHubServer {
       const catalog = existingSession.modelCatalog ?? this.registry.getModelCatalog(targetAgent);
       const effectiveModel =
         input.model !== undefined
-          ? resolveTaskModel(group.modelAllowlist, targetAgent, input.model, def?.defaultModel || catalog?.models[0]?.id)
+          ? this.resolveRequestedModel(group.modelAllowlist, targetAgent, input.model, def?.defaultModel || catalog?.models[0]?.id)
           : undefined;
       const effectiveEffort =
         input.effort !== undefined
@@ -1889,7 +1948,7 @@ export class AgentHubServer {
     group.agentEfforts ??= {};
 
     if (input.model !== undefined) {
-      const trimmed = input.model.trim();
+      const trimmed = this.registry.compatibleModelId(targetAgent, input.model.trim());
       if (!trimmed) {
         delete group.agentModels[targetAgent];
       } else {
@@ -2384,10 +2443,16 @@ export class AgentHubServer {
       if (!group.modelAllowlist && !knownAgent(group.leadAgent)) {
         group.leadAgent = this.getDefaultLead();
       }
+      // Older boards kept successful reports open until manual confirmation.
+      if (group.board?.status === "delivered") {
+        group.board.status = "done";
+        group.board.closedAt ??= group.board.deliveredAt ?? group.updatedAt;
+      }
       if (group.board?.status === "running") {
         group.board.interrupted = true;
         delete group.board.stalled;
       }
+      this.upgradeMimoSelection(group);
       this.syncGroupLeadModelFields(group);
       this.groups.set(group.groupId, group);
     }
@@ -2449,6 +2514,7 @@ export class AgentHubServer {
     this.taskContext.restore((state.contexts ?? []).filter((c) => this.groups.has(c.groupId)));
     for (const session of state.sessions ?? []) {
       if (!this.groups.has(session.groupId)) continue;
+      this.upgradeMimoSession(session);
       this.archivedSessions.set(session.sessionKey, {
         ...session,
         status: "closed",
@@ -2474,6 +2540,19 @@ export class AgentHubServer {
   }
 
   private broadcast(event: HubEvent): void {
+    // A fresh discovery (including the first ACP handshake) may supersede a
+    // stale on-disk catalog. Keep history and reported usage as recorded.
+    if (event.type === "models_updated" && event.agent === "mimo") {
+      for (const group of this.groups.values()) {
+        if (!this.upgradeMimoSelection(group)) continue;
+        this.syncGroupLeadModelFields(group);
+        this.broadcast({ type: "group_updated", group: { ...group }, timestamp: event.timestamp });
+      }
+      for (const session of this.archivedSessions.values()) {
+        if (this.pool.getSession(session.sessionKey) || !this.upgradeMimoSession(session)) continue;
+        this.broadcast({ type: "session_updated", session: { ...session }, timestamp: event.timestamp });
+      }
+    }
     if (this.stateStore && !TRANSIENT_EVENT_TYPES.has(event.type)) {
       this.stateStore.schedule();
     }
@@ -2982,13 +3061,16 @@ export class AgentHubServer {
     );
     if (fresh.length === 0) {
       this.leadInbox.delete(groupId);
+      if (group.board?.deliveredAt !== undefined) this.checkBoardStall(groupId);
       return;
     }
-    const turns = (this.autoLeadTurns.get(groupId) ?? 0) + 1;
-    if (turns > MAX_AUTO_LEAD_TURNS) {
-      // Keep them for the user's next message instead of letting agents drive each other forever.
-      if (turns === MAX_AUTO_LEAD_TURNS + 1) {
-        this.autoLeadTurns.set(groupId, turns);
+    const turns = this.autoLeadTurns.get(groupId) ?? 0;
+    const limit = this.settings.maxAutoLeadTurns ?? DEFAULT_AUTO_LEAD_TURNS;
+    // A setting change applies on the next automatic turn. Already paused
+    // tasks still wait for a user message and never duplicate the notice.
+    if (turns === "paused" || turns >= limit) {
+      if (turns !== "paused") {
+        this.autoLeadTurns.set(groupId, "paused");
         if (group.board?.status === "running" && !group.board.stalled) {
           group.board.stalled = true;
           this.boardChanged(group);
@@ -3001,7 +3083,7 @@ export class AgentHubServer {
           sessionKey: leadKey,
           role: "system",
           senderLabel: "系统",
-          text: t("leadAutoTurnsPaused", MAX_AUTO_LEAD_TURNS),
+          text: t("leadAutoTurnsPaused", turns),
           thoughtText: "",
           toolCalls: [],
           status: "done",
@@ -3017,7 +3099,7 @@ export class AgentHubServer {
       }
       return;
     }
-    this.autoLeadTurns.set(groupId, turns);
+    this.autoLeadTurns.set(groupId, turns + 1);
     this.leadInbox.delete(groupId);
     const detail = [
       "<workbench_update>",
@@ -3630,7 +3712,7 @@ export class AgentHubServer {
       groupId: group.groupId,
       role: "lead",
       label: t("leadSession"),
-      model: resolveTaskModel(group.modelAllowlist, lead, overrides?.model, group.agentModels?.[lead] || def?.defaultModel),
+      model: this.resolveRequestedModel(group.modelAllowlist, lead, overrides?.model, group.agentModels?.[lead] || def?.defaultModel),
       effort: overrides?.effort?.trim() || group.agentEfforts?.[lead] || def?.defaultEffort,
     };
   }
@@ -3819,8 +3901,7 @@ export class AgentHubServer {
       input.groupId && this.groups.has(input.groupId) ? input.groupId : this.defaultGroupId;
     const group = this.groups.get(targetGroupId)!;
     if (input.groupId && group.groupId !== input.groupId) throw new Error(t("taskSessionMismatch"));
-    const boardAtTurnStart = group.board;
-    resolveTaskModel(group.modelAllowlist, input.leadAgent?.trim().toLowerCase() || group.leadAgent, input.model);
+    this.resolveRequestedModel(group.modelAllowlist, input.leadAgent?.trim().toLowerCase() || group.leadAgent, input.model);
     checkModelCommand(group.modelAllowlist, input.prompt ?? "");
 
     if (input.leadAgent) {
@@ -3879,11 +3960,23 @@ export class AgentHubServer {
     const prepared = this.resolveTurnInputForChat(streamKey, input);
     const { savedImages, savedFiles, displayUserText, effectiveUserPrompt, promptForAgent } = prepared;
 
-    if (!input.notice && !input.handoff && group.board && (group.board.stalled || group.board.interrupted)) {
-      delete group.board.stalled;
-      delete group.board.interrupted;
-      this.boardChanged(group);
+    if (!input.notice && !input.handoff) {
+      this.steerPending.delete(sessionKey);
+      const board = group.board;
+      if (board?.status === "done" || (board?.status === "failed" && board.deliveredAt !== undefined)) {
+        // Preserve the last delivery across follow-ups. Replacing the board
+        // also keeps a late return from the previous turn from releasing it.
+        group.board = { ...board, status: "running", deliveredAt: board.deliveredAt ?? board.closedAt ?? group.updatedAt };
+        delete group.board.closedAt;
+        delete group.board.failReason;
+        this.boardChanged(group);
+      } else if (group.board && (group.board.stalled || group.board.interrupted)) {
+        delete group.board.stalled;
+        delete group.board.interrupted;
+        this.boardChanged(group);
+      }
     }
+    const boardAtTurnStart = group.board;
 
     const ledger = this.getOrCreateLedger(group.groupId);
     let promptDerivedTitle: string | undefined;
@@ -4048,11 +4141,18 @@ export class AgentHubServer {
       if (
         group.board &&
         group.board === boardAtTurnStart &&
-        (group.board.status === "delivered" || group.board.status === "failed")
+        (group.board.status === "done" || group.board.status === "failed")
       ) {
         this.releaseBoardSessions(group.groupId);
       } else if (endedNormally && !handedOff && group.board === boardAtTurnStart) {
         this.checkBoardStall(group.groupId);
+      } else if (!endedNormally && group.board === boardAtTurnStart && group.board?.status === "running" &&
+                 group.board.deliveredAt !== undefined && !this.stopping && !this.steerPending.has(sessionKey) &&
+                 !this.activeAssistantBySession.has(sessionKey)) {
+        group.board.status = "failed";
+        group.board.closedAt = Date.now();
+        group.board.failReason = assistantMsg.status === "cancelled" ? "cancelled by user" : assistantMsg.text.slice(-500);
+        this.boardChanged(group);
       }
       setImmediate(() => this.flushLeadInbox(group.groupId));
     }
@@ -4087,7 +4187,7 @@ export class AgentHubServer {
     if (session.role === "sub") this.checkDelegate(session.groupId,session.agent);
     const policy = this.groups.get(session.groupId)?.modelAllowlist;
     checkModelCommand(policy, input.prompt ?? "");
-    const selectedModel = resolveTaskModel(policy, session.agent, input.model, policy ? session.currentModelId : undefined);
+    const selectedModel = this.resolveRequestedModel(policy, session.agent, input.model, policy ? session.currentModelId : undefined);
 
     // Guidance after an interruption continues the dispatched task that was interrupted.
     const steeredTask = input.steer ? this.steeredTasks.get(session.sessionKey) : undefined;
@@ -4275,7 +4375,7 @@ export class AgentHubServer {
     const liveTarget = this.pool.getSession(target.targetSessionKey);
     const preferred = liveTarget?.currentModelId ?? this.archivedSessions.get(target.targetSessionKey)?.currentModelId ??
       group.agentModels?.[body.targetAgent] ?? this.registry.getDefinition(body.targetAgent)?.defaultModel;
-    const cleanModel = resolveTaskModel(group.modelAllowlist, body.targetAgent, body.model,
+    const cleanModel = this.resolveRequestedModel(group.modelAllowlist, body.targetAgent, body.model,
       group.modelAllowlist ? preferred : undefined);
     const cleanEffort = body.effort?.trim() || undefined;
     const taskId = `task-${randomUUID().slice(0, 8)}`;
@@ -5535,6 +5635,23 @@ export class AgentHubServer {
         return;
       }
 
+      if (pathname === "/api/updates" && (method === "GET" || method === "POST")) {
+        if (caller?.role !== "ui" || !this.updates) {
+          sendJson(res, 403, { ok: false, error: "Desktop workbench required" });
+          return;
+        }
+        if (method === "POST") {
+          const input = z.union([
+            z.object({ channel: z.enum(["stable", "preview", "off"]) }).strict(),
+            z.object({ check: z.literal(true) }).strict(),
+          ]).parse(await readJsonBody(req));
+          if ("channel" in input) this.updates.setChannel(input.channel);
+          else void this.updates.check(true);
+        }
+        sendJson(res, 200, { ok: true, ...this.updates.status() });
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/settings") {
         sendJson(res, 200, { ok: true, settings: this.getSettings() });
         return;
@@ -5547,6 +5664,7 @@ export class AgentHubServer {
             workflowParallel: z.number().optional(),
             idleSubSessionMinutes: z.number().optional(),
             boardParallel: z.number().optional(),
+            maxAutoLeadTurns: autoLeadTurnLimit.optional(),
             idleLeadMinutes: z.number().optional(),
           })
           .parse(await readJsonBody(req));
@@ -5677,9 +5795,12 @@ export class AgentHubServer {
       if (this.wsClients.size > 0) {
         return;
       }
-      const busy = this.pool
-        .listSessions()
-        .some((s) => s.status === "busy" || s.status === "starting");
+      // A desktop update can activate on the next launch. Don't let the
+      // last window closing during a hand-off interrupt the current task.
+      const busy = this.activeAssistantBySession.size > 0 ||
+        this.pool.listSessions().some(s => s.status === "busy" || s.status === "starting") ||
+        [...this.tasks.values()].some(task => task.status === "running" || task.status === "queued") ||
+        [...this.groups.values()].some(group => !group.archived && this.workflows.get(group.groupId).status === "running");
       if (busy) {
         this.scheduleAutoExitCheck(2000);
         return;
@@ -5817,6 +5938,7 @@ export class AgentHubServer {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.updates?.stop();
     this.memory.stop();
     if (this.idleSweepTimer) {
       clearInterval(this.idleSweepTimer);

@@ -4,7 +4,7 @@ import { ATTENTION_REASONS,attentionReason,buildClassicModel,summarizeAgents,sum
 import { paintLoom } from "./loom.js";
 
 const GROUP_LABEL = { queued: "boardColQueued", running: "boardColRunning", attention: "classicAttention" };
-const REASON_LABEL = { decision: "boardColDecision", review: "boardColReview", failed: "boardColFailed" };
+const REASON_LABEL = { decision: "boardColDecision", failed: "boardColFailed" };
 const MODULES = {
   agents: { title: "classicAgentsTitle", note: "classicAgentsNote", tab: "agents", name: "classicCpuName" },
   resources: { title: "classicResourcesTitle", note: "classicResourcesNote", tab: "resources", name: "classicResources" },

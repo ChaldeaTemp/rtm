@@ -14,17 +14,25 @@ export function agentGroups(rows) {
 const families = [
   ["GPT", /gpt|codex|openai|^o[134]\b/i],
   ["Claude", /claude|anthropic|sonnet|opus|haiku/i],
-  ["Kimi", /kimi|moonshot/i],
+  ["Kimi", /kimi|moonshot|^k[23](?:\.\d+)?(?:-|$)/i],
   ["Gemini", /gemini/i],
   ["DeepSeek", /deep[-_ ]?seek/i],
   ["MiMo", /mimo/i],
 ];
 
+// A gateway may append an effort preset after the model, e.g. xiaomi/mimo-v2.6-flash/high.
+// Keep the original ID for routing, grouping variants and tooltips.
+export function shortModelName(model) {
+  const parts = model.split("/").filter(Boolean);
+  if (parts.length > 1 && /^(low|medium|high|xhigh|minimal|max)$/i.test(parts.at(-1))) parts.pop();
+  return parts.at(-1) || "";
+}
+
 export function modelIdentity(session, fallback, agentName) {
   const model = [session?.currentModelId, fallback, session?.tokenTotals?.modelId].find(
     (value) => value && !/^(default|auto)$/i.test(value),
   ) || "";
-  const name = model.split("/").pop() || agentName;
+  const name = shortModelName(model) || agentName;
   // The CLI label alone cannot identify which model handled this request.
   const index = model ? families.findIndex(([, pattern]) => pattern.test(name)) : -1;
   return { index, name: families[index]?.[0] || name, model: model || agentName };

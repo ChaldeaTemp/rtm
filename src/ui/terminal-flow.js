@@ -17,8 +17,7 @@ const states = {
   failed: ["失败", "Failed"],
   cancelled: ["已取消", "Cancelled"],
   waiting: ["待决策", "Waiting"],
-  delivered: ["待验收", "For review"],
-  done: ["已验收", "Accepted"],
+  done: ["已完成", "Completed"],
   idle: ["空闲", "Idle"],
 };
 export const statusLabel = (state) => (states[state] ? tr(...states[state]) : state);

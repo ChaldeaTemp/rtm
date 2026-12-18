@@ -146,7 +146,7 @@ export const ReportBoardBodySchema = z.object({
 
 export const BoardActionBodySchema = z.object({
   groupId: z.string().min(1),
-  action: z.enum(["confirm", "reject", "cancel", "retry", "resume"]),
+  action: z.enum(["reject", "cancel", "retry", "resume"]),
   note: z.string().optional(),
   expectedStatus: z.enum(["queued", "running"]).optional(),
 });

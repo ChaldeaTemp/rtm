@@ -1,6 +1,6 @@
 {
   "name": "rtm",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.1",
   "description": "RTM (Round Table Meeting): a local workbench where several CLI coding agents work on one task together, built on ACP",
   "license": "MIT",
   "type": "module",
@@ -42,6 +42,7 @@
     "@agentclientprotocol/sdk": "^2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "acpx": "^0.22.0",
+    "jszip": "3.10.2",
     "mermaid": "^11.17.2",
     "ws": "^8.18.0",
     "zod": "^4.6.7"

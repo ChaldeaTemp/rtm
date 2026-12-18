@@ -565,6 +565,11 @@ export class AcpPool extends EventEmitter {
     }
   }
 
+  private requestedModel(agent: AgentId, model?: string): string | undefined {
+    const id = model?.trim();
+    return id && this.registry ? this.registry.compatibleModelId(agent, id) : id;
+  }
+
   private async applySessionSelection(
     managed: ManagedSession,
     desiredModel?: string,
@@ -668,8 +673,9 @@ export class AcpPool extends EventEmitter {
       throw new Error(`Active session not found: ${sessionKey}`);
     }
     const run = managed.queue.then(async () => {
-      await this.applySessionSelection(managed, modelId, effort);
-      this.confirmModel(managed, modelId?.trim());
+      const requested = this.requestedModel(managed.record.agent, modelId);
+      await this.applySessionSelection(managed, requested, effort);
+      this.confirmModel(managed, requested);
       return { ...managed.record };
     });
     managed.queue = run.then(
@@ -1105,7 +1111,7 @@ export class AcpPool extends EventEmitter {
       this.syncCatalogToManaged(managed, initialCatalog, true);
 
       const def = this.registry?.getDefinition(options.agent);
-      const targetModel = options.model?.trim() || def?.defaultModel?.trim();
+      const targetModel = this.requestedModel(options.agent, options.model?.trim() || def?.defaultModel);
       const targetEffort = options.effort?.trim() || def?.defaultEffort?.trim();
       if (targetModel || targetEffort) {
         try {
@@ -1230,13 +1236,14 @@ export class AcpPool extends EventEmitter {
   async runTurn(options: RunTurnOptions): Promise<RunTurnResult> {
     const list = options.groupId ? this.modelAllowlist?.(options.groupId) : undefined;
     checkModelCommand(list, options.rawUserPrompt ?? options.prompt);
-    const requested = resolveTaskModel(list, options.agent, options.model);
+    const requested = resolveTaskModel(list, options.agent, this.requestedModel(options.agent, options.model));
     this.claimWarmSession(buildSessionKey(options.agent, options.sessionName));
     const managed = await this.ensureSession(toEnsureSessionOptions(options));
 
     const executeTurn = async (): Promise<RunTurnResult> => {
       if (options.groupId && managed.record.groupId !== options.groupId) throw new Error(t("taskSessionMismatch"));
-      const wantModel = requested;
+      // The first ACP handshake can replace a pre-upgrade catalog.
+      const wantModel = this.requestedModel(options.agent, requested);
       const wantEffort = options.effort?.trim();
       if (
         (wantModel && wantModel !== managed.record.currentModelId) ||

@@ -56,8 +56,7 @@ check("a waiting task frees its slot", pickToStart([q("r", 1, "running"), q("a",
 check("delivered, done and failed use no slot", pickToStart([q("d", 1, "delivered"), q("e", 2, "done"), q("f", 3, "failed"), q("a", 10)], new Set(), 1).join() === "a");
 check("archived and non-board tasks are ignored", pickToStart([{ groupId: "x" }, { ...q("z", 5), archived: true }, q("a", 10)], new Set(), 1).join() === "a");
 
-const delivered = { ...q("d", 100, "delivered").board, deliveredAt: 200 };
-check("confirm", applyBoardAction(delivered, "confirm", { now: 300 }).status === "done");
+const delivered = { ...q("d", 100, "done").board, deliveredAt: 200, closedAt: 200 };
 const rejected = applyBoardAction(delivered, "reject", { now: 300, note: "missing tests", earliestQueuedAt: 50 });
 check("reject goes to the head of the queue", rejected.status === "queued" && rejected.queuedAt === 49 && rejected.rejectCount === 1 && rejected.rejectNote === "missing tests" && rejected.deliverables === undefined);
 check("reject with an empty queue", applyBoardAction(delivered, "reject", { now: 300, note: "n" }).queuedAt === 300);
@@ -239,7 +238,7 @@ async function main(): Promise<void> {
     check("a sub-session cannot report", res.ok === false && (await card(ids[0]))?.board.status === "running");
     fs.writeFileSync(path.join(cwd, "out", "a.md"), "x");
     res = await report(ids[0], { outcome: "delivered", summary: "wrote a.md", deliverables: [{ kind: "file", path: "out/a.md" }, { kind: "text", note: "see chat" }] });
-    check("delivered", res.ok === true && res.board.status === "delivered" && res.board.deliverables.length === 2 && typeof res.board.deliveredAt === "number", res.error);
+    check("a successful report completes the task immediately", res.ok === true && res.board.status === "done" && res.board.closedAt === res.board.deliveredAt && res.board.deliverables.length === 2 && typeof res.board.deliveredAt === "number", res.error);
     const downloadUrl = `${url}/api/board/deliverable?groupId=${ids[0]}&index=`;
     const downloaded = await fetch(downloadUrl + "0");
     check("a reported file downloads as an attachment",
@@ -284,8 +283,8 @@ async function main(): Promise<void> {
     await pendingQ;
     check("answering ends the wait; both now run", await until(async () => (await card(ids[2]))?.waiting === false) && (await card(fourth))?.board.status === "running");
 
-    check("confirm", (await act(ids[0], "confirm")).group?.board.status === "done");
-    check("confirm twice is refused", (await act(ids[0], "confirm")).ok === false);
+    check("no confirmation step remains", (await act(ids[0], "confirm")).ok === false &&
+      (await card(ids[0]))?.board.status === "done");
     check("retry puts a failed task at the tail", (await act(ids[1], "retry")).group?.board.status === "queued");
     await report(fourth, { outcome: "delivered", summary: "ok" });
     check("reject needs a note", (await act(fourth, "reject")).ok === false);
@@ -314,6 +313,22 @@ async function main(): Promise<void> {
       hub.getGroup(toArchive)?.board?.status === "queued" &&
       hub.getGroup(toDelete) === undefined);
     await act(afterThem, "cancel");
+    const followUp = post("/api/chat", { groupId: fourth, prompt: "SLOW direct follow-up" });
+    check("a reply to a completed task runs without a review gate", await until(async () => {
+      const current = await card(fourth);
+      return current?.board.status === "running" && !current.waiting;
+    }));
+    check("follow-up succeeds", (await followUp).ok === true);
+    const settled = await card(fourth);
+    check("an idle follow-up completes without another report and keeps the delivery",
+      settled?.board.status === "done" && settled.board.summary === "ok2" && !settled.waiting);
+    const stoppedFollowUp = post("/api/chat", { groupId: fourth, prompt: "SLOW stop this follow-up" });
+    await until(() => sessions().some(s => s.groupId === fourth && s.status === "busy"), 5000);
+    await post("/api/peer/cancel", { sessionKey: `mock-a:${fourth}__lead` });
+    await stoppedFollowUp;
+    check("stopping a follow-up does not count as success", (await card(fourth))?.board.status === "failed");
+    const failedFollowUp = await post("/api/chat", { groupId: fourth, prompt: "SAYNOTHING" });
+    check("a failed follow-up stays failed", !failedFollowUp.ok && (await card(fourth))?.board.status === "failed");
     check("archived board tasks refuse report and actions",
       (await report(toArchive, { outcome: "delivered", summary: "x" })).ok === false &&
       (await act(toArchive, "cancel")).ok === false &&
@@ -395,7 +410,11 @@ async function main(): Promise<void> {
       hub.getMessages({ streamKey: `lead:${subDeliverTask}` }).filter((m: Json) => m.role === "assistant").length === 1);
 
     console.log("=== 5. A lead that ends without reporting ===");
-    await post("/api/settings", { boardParallel: 8 });
+    check("automatic lead turns default to 16", (await get("/api/settings")).settings.maxAutoLeadTurns === 16);
+    for (const invalid of [0, 101, 2.5]) {
+      check(`reject invalid turn limit ${invalid}`, (await post("/api/settings", { maxAutoLeadTurns: invalid })).ok === false);
+    }
+    await post("/api/settings", { boardParallel: 8, maxAutoLeadTurns: 12 });
     const beforeSilent = updates().length;
     res = await post("/api/board/publish", { items: [{ brief: "never reports", cwd }] });
     const silent: string = res.groups[0].groupId;
@@ -408,6 +427,9 @@ async function main(): Promise<void> {
       return c?.board.status === "running" && c?.waiting === true && c?.waitingReason === "stalled";
     }, 60000));
     const turnsAtStall = leadMsgs().filter((m: Json) => m.role === "assistant").length;
+    check("allows twelve automatic turns after the initial dispatch", turnsAtStall === 13 &&
+      leadMsgs().some((m: Json) => m.role === "system" && m.text.includes("12")));
+    await post("/api/settings", { maxAutoLeadTurns: 24 });
     await sleep(1500);
     check("no more automatic turns after that", leadMsgs().filter((m: Json) => m.role === "assistant").length === turnsAtStall);
 
@@ -444,6 +466,9 @@ async function main(): Promise<void> {
     check("waiting state is never persisted to disk", !/"waiting"\s*:/.test(stateJsonRaw) && !/"waitingReason"\s*:/.test(stateJsonRaw));
     // Rebuild a version 1 state file (messages inline), which also exercises the migration.
     const legacyState = JSON.parse(stateJsonRaw);
+    const oldDelivery = legacyState.groups.find((g: Json) => g.groupId === ids[0]).board;
+    oldDelivery.status = "delivered";
+    delete oldDelivery.closedAt;
     const messagesDir = path.join(process.env.RTM_DATA_DIR!, "messages");
     const savedMessages = new Map<string, Json>();
     for (const name of fs.readdirSync(messagesDir)) {
@@ -472,6 +497,10 @@ async function main(): Promise<void> {
     const card2 = async (id: string): Promise<Json | undefined> =>
       ((await (await fetch(url2 + "/api/board")).json() as Json).cards as Json[] ?? []).find((c: Json) => c.groupId === id);
     try {
+      check("custom turn limit survives restart", hub2.getSettings().maxAutoLeadTurns === 24);
+      const restoredDelivery = (await card2(ids[0]))?.board;
+      check("legacy delivery restores as completed with files intact", restoredDelivery?.status === "done" &&
+        restoredDelivery.closedAt === oldDelivery.deliveredAt && restoredDelivery.deliverables.length === 2);
       const restoredDispatch = hub2.getMessages({ streamKey: `lead:${running}` }).find((m) => m.role === "user");
       check("legacy board chat is cleaned and its retry context is retained",
         restoredDispatch?.text === visibleBrief && restoredDispatch?.boardDispatch?.rejectNote === "legacy review note");

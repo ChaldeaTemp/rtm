@@ -1,6 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { readRuntimeFile } from "./hub/runtime-file.js";
+import { Installations, packageVersion, updateRoot } from "./updates.js";
+import { compareVersions } from "./update-package.js";
 import { installDataDir } from "./hub/data-dir.js";
 import { killProcessTree, PROJECT_ROOT } from "./hub/process-tree.js";
 
@@ -103,14 +106,55 @@ export async function superviseDesktop(argv: string[]): Promise<number> {
   const stamp = `\n[${new Date().toISOString()}] launch (supervisor pid ${process.pid})\n`;
   if (outFd !== undefined) fs.writeSync(outFd, stamp);
 
+  const data = installDataDir(PROJECT_ROOT);
+  const installs = new Installations(updateRoot(data));
+  const baseVersion = packageVersion(PROJECT_ROOT);
+  // Never switch a live hub, including crash recovery and second-window launches.
+  const runtime = readRuntimeFile();
+  let maySwitch = !process.env.RTM_DISABLE_UPDATES;
+  if (runtime?.pid) {
+    try { process.kill(runtime.pid, 0); maySwitch = false; } catch { /* stale record */ }
+  }
   let extraArgs: string[] = [];
   for (;;) {
-    const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, ...argv, ...extraArgs], {
-      env: { ...process.env, [SUPERVISED_ENV]: "1" },
-      stdio: ["ignore", outFd ?? "inherit", "pipe"],
+    let entry: string | undefined;
+    let build: { version: string; id: string } | undefined;
+    let trial = false;
+    try {
+      const { active, pending } = installs.read();
+      trial = Boolean(maySwitch && pending && compareVersions(pending.version, baseVersion) >= 0);
+      build = trial ? pending : active;
+      if (build && compareVersions(build.version, baseVersion) < 0) build = undefined;
+      if (build) entry = installs.entry(build);
+    } catch (error) {
+      appendCrashLog("update unavailable", String(error));
+      if (build) {
+        try { installs.rollback(build); continue; } catch { /* use the bundled version */ }
+      }
+      trial = false;
+      build = undefined;
+    }
+    maySwitch = false;
+    const start = Date.now();
+    let ready = false;
+    const args = entry ? [entry] : [...process.execArgv, process.argv[1]!];
+    const child = spawn(process.execPath, [...args, ...argv, ...extraArgs], {
+      env: { ...process.env, RTM_INSTALL_ROOT: PROJECT_ROOT, RTM_DATA_DIR: data, [SUPERVISED_ENV]: "1" },
+      stdio: ["ignore", outFd ?? "inherit", "pipe", "ipc"],
       windowsHide: true,
     });
     currentChild = child;
+    const timeout = trial && !argv.includes("--choose-dir") ? setTimeout(() => {
+      if (!ready && child.pid) killProcessTree(child.pid);
+    }, 90_000) : undefined;
+    child.on("message", message => {
+      if (message !== "rtm-ready" || ready) return;
+      ready = true;
+      clearTimeout(timeout);
+      if (build && trial) {
+        try { installs.promote(build); } catch (err) { appendCrashLog("cannot record update", String(err)); }
+      }
+    });
     let stderrTail = "";
     child.stderr?.on("data", (chunk: Buffer) => {
       if (errFd !== undefined) {
@@ -133,6 +177,7 @@ export async function superviseDesktop(argv: string[]): Promise<number> {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     });
 
+    clearTimeout(timeout);
     if (stopping || exit.code === 0) {
       return 0;
     }
@@ -150,13 +195,19 @@ export async function superviseDesktop(argv: string[]): Promise<number> {
       for (const orphan of listChildPids(child.pid)) killProcessTree(orphan);
     }
 
+    if (build && (!ready || (trial && now - start < 30_000))) {
+      try {
+        installs.rollback(build);
+        appendCrashLog("rolled back RTM " + build.version);
+      } catch (err) { appendCrashLog("rollback failed", String(err)); }
+    }
     if (!shouldRestart(crashTimes, now)) {
       appendCrashLog(`giving up: ${MAX_CRASHES + 1} crashes within ${CRASH_WINDOW_MS / 60000} minutes`);
       return 1;
     }
     appendCrashLog("restarting hub");
     // The window from the first launch is still there and reconnects by itself.
-    extraArgs = ["--no-open"];
+    if (ready) extraArgs = ["--no-open"];
     await new Promise((r) => setTimeout(r, 1500));
   }
 }

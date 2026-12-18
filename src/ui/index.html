@@ -282,6 +282,20 @@
         <button id="settingsCloseBtn" class="settings-close" type="button" aria-label="关闭设置" data-i18n-aria-label="closeSettings">×</button>
         <section class="settings-pane" data-settings-pane="general">
           <h2 data-i18n="general">通用</h2>
+          <div class="settings-row" id="desktopUpdates" hidden>
+            <div>
+              <label class="settings-label" for="updateChannel"><span data-i18n="desktopUpdates">自动更新</span> <span class="mono" id="installedVersion"></span></label>
+              <div class="settings-note" id="updateStatus" role="status"></div>
+            </div>
+            <div class="update-controls">
+              <select id="updateChannel" class="perm-select">
+                <option value="stable" data-i18n="updateStable">正式版</option>
+                <option value="preview" data-i18n="updatePreview">预览版</option>
+                <option value="off" data-i18n="updateOff">关闭</option>
+              </select>
+              <button type="button" id="checkUpdate" class="alma-btn alma-btn-outline alma-btn-sm" data-i18n="updateCheck">检查更新</button>
+            </div>
+          </div>
           <label class="settings-row">
             <span class="settings-label" data-i18n="language">语言</span>
             <select id="languageSelect" class="perm-select">
@@ -327,6 +341,13 @@
               <option value="6">6</option>
               <option value="8">8</option>
             </select>
+          </label>
+          <label class="settings-row">
+            <div>
+              <div class="settings-label" data-i18n="maxAutoLeadTurns">主导会话连续自动处理上限</div>
+              <div class="settings-note" data-i18n="maxAutoLeadTurnsNote">每个任务单独计数，范围 1–100 轮。达到上限后暂停，发消息即可重新计数。</div>
+            </div>
+            <input id="maxAutoLeadTurns" class="perm-select" type="number" min="1" max="100" step="1" required disabled />
           </label>
           <label class="settings-row">
             <div>

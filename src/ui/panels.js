@@ -1,6 +1,7 @@
 import { allowedPeers, editDelegates } from "./delegates.js";
 import { usageScope } from "./usage-scope.js";
 import { modelsForTask } from "./task-models.js";
+import { shortModelName } from "./session-groups.js";
 import { apiFetch, displayTaskTitle, getLocale, th, t } from "./i18n.js";
 
 // Shared Resources & Context/Token Telemetry Stage Panels
@@ -573,7 +574,7 @@ function renderTelemetryPanel() {
           <div class="ctx-session-name">
             ${app.agentTagHtml ? app.agentTagHtml(sess.agent) : `<span class="agent-tag" data-agent="${esc(sess.agent)}">${esc(sess.agent)}</span>`}
             <span>${isSub ? esc(sess.label || sess.name) : t("lead")}</span>
-            ${sess.currentModelId ? `<span class="ctx-faint">${esc(sess.currentModelId.split("/").pop())}</span>` : ""}
+            ${sess.currentModelId ? `<span class="ctx-faint" title="${esc(sess.currentModelId)}">${esc(shortModelName(sess.currentModelId))}</span>` : ""}
           </div>
           <div class="ctx-faint">
             ${a.winMax > 0 ? t("contextWindow", fmtTok(a.used), fmtTok(a.winMax), Math.round((a.used / a.winMax) * 100)) : a.used > 0 ? t("tokensTheAdapterDidNotReportThe", fmtTok(a.used)) : t("noDataYet")}

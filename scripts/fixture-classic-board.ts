@@ -2,7 +2,7 @@ import "./isolate-data.js";
 
 // Manual browser fixture for the classic board: an isolated hub with mock agents and board
 // tasks in every state the scene maps (queued, running, question / stalled / interrupted
-// waits, delivered, failed incl. a cancelled one, done) across two project directories.
+// waits, failed incl. a cancelled one, done) across two project directories.
 // Usage: tsx scripts/fixture-classic-board.ts [port]   — stays running until killed.
 
 import fs from "node:fs";
@@ -95,11 +95,10 @@ await publish(projA, [
 ]);
 await publish(projB, [{ brief: "SLOW q", title: "任务导出说明" }, { brief: "SLOW q", title: "历史数据校验报告" }]);
 
-// One accepted task for the "finished" entry.
+// One completed task for the "finished" entry.
 const [doneId] = await publish(projB, [{ brief: "quick", title: "文档预览构建" }]);
 mark(doneId, { status: "running", startedAt: Date.now() });
 await post("/api/board/report", { groupId: doneId, outcome: "delivered", summary: "预览构建完成" });
-await post("/api/board/action", { groupId: doneId, action: "confirm" });
 
 const summary = (await cards()).reduce<Record<string, number>>((acc, c) => {
   const key = c.board.status === "running" && c.waiting ? `waiting:${c.waitingReason}` : c.board.status;

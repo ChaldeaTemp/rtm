@@ -190,21 +190,28 @@ function formatEnvText(env) {
     .join("\n");
 }
 
+// Question fields are immutable for the lifetime of the request. Keep the
+// actual controls mounted across hub events, including during IME composition.
+const questionHeaders = new WeakMap();
+
 function renderQuestions() {
   if (!app) return;
   const container = app.els.questionBanner;
   if (!container) return;
 
-  const isChat = app.STATE.stageView === "chat";
-  const items = [...app.STATE.pendingQuestions.values()].filter((q) => q.groupId === app.STATE.activeGroupId);
-  if (!isChat || items.length === 0) {
-    container.hidden = true;
-    container.innerHTML = "";
-    return;
+  const { pendingQuestions, activeGroupId, stageView } = app.STATE;
+  for (const id of INTERACTIVE_STATE.questionDrafts.keys()) {
+    if (!pendingQuestions.has(id)) INTERACTIVE_STATE.questionDrafts.delete(id);
   }
-
-  container.hidden = false;
-  container.innerHTML = "";
+  const items = [...pendingQuestions.values()].filter(q => q.groupId === activeGroupId);
+  const mounted = new Map();
+  for (const card of [...container.children]) {
+    const id = card.dataset.questionId;
+    if (pendingQuestions.get(id)?.groupId !== activeGroupId || card.lang !== getLocale()) card.remove();
+    else mounted.set(id, card);
+  }
+  container.hidden = stageView !== "chat" || items.length === 0;
+  if (container.hidden) return;
   const esc = app.escapeHtml;
 
   for (const q of items) {
@@ -212,17 +219,12 @@ function renderQuestions() {
       INTERACTIVE_STATE.questionDrafts.set(q.questionId, new Map());
     }
     const draft = INTERACTIVE_STATE.questionDrafts.get(q.questionId);
-    const card = document.createElement("div");
-    card.className = "question-card";
-    card.dataset.questionId = q.questionId;
-    card.tabIndex = -1;
-
-    const head = document.createElement("div");
-    head.className = "question-card-head";
+    const existing = mounted.get(q.questionId);
+    const card = existing || document.createElement("div");
     const tagHtml = app.agentTagHtml
       ? app.agentTagHtml(q.agent)
       : `<span class="agent-tag" data-agent="${esc(q.agent)}">${esc(q.agent)}</span>`;
-    head.innerHTML = `
+    const header = `
       <div class="question-card-title">
         ${tagHtml}
         <span>${esc(q.title || t("questionsForYou"))}</span>
@@ -235,12 +237,22 @@ function renderQuestions() {
       </div>
       <span class="mono" style="font-size:11px;color:var(--faint)">${app.formatTime(q.createdAt)}</span>
     `;
-    card.appendChild(head);
+    if (questionHeaders.get(card) === header) continue;
+    questionHeaders.set(card, header);
+    const head = existing ? card.firstElementChild : document.createElement("div");
+    head.className = "question-card-head";
+    head.innerHTML = header;
     const fromBtn = head.querySelector("[data-question-session]");
     if (fromBtn) {
       fromBtn.onclick = () => app.selectGroup?.(fromBtn.dataset.questionGroup || app.STATE.activeGroupId, `sub:${fromBtn.dataset.questionSession}`);
     }
 
+    if (existing) continue;
+    card.className = "question-card";
+    card.dataset.questionId = q.questionId;
+    card.lang = getLocale();
+    card.tabIndex = -1;
+    card.appendChild(head);
     const fields = Array.isArray(q.fields) ? q.fields : [];
     for (const field of fields) {
       const fieldEl = document.createElement("div");
@@ -273,10 +285,12 @@ function renderQuestions() {
               if (idx >= 0) prev.splice(idx, 1);
               else prev.push(opt);
               draft.set(field.id, prev);
+              btn.classList.toggle("selected", prev.includes(opt));
             } else {
               draft.set(field.id, opt);
+              for (const choice of optList.children) choice.classList.toggle("selected", choice === btn);
+              fieldEl.querySelector(".question-text-input").value = "";
             }
-            renderQuestions();
           };
           optList.appendChild(btn);
         }

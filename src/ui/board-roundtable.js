@@ -14,7 +14,7 @@ import {
 import { CONFIG_KEYS, createSceneConfig } from "./board-scene-config.js";
 
 const GROUP_LABEL = { queued: "boardColQueued", running: "boardColRunning", attention: "classicAttention" };
-const REASON_LABEL = { decision: "boardColDecision", review: "boardColReview", failed: "boardColFailed" };
+const REASON_LABEL = { decision: "boardColDecision", failed: "boardColFailed" };
 const SUPPORT = {
   agents: { label: "rtRoster", tab: "agents" },
   resources: { label: "classicResources", tab: "resources" },
@@ -402,14 +402,12 @@ export function createRoundtableBoard(api) {
   function statusChip(key) {
     const label =
       key === "done"
-        ? t("boardColConfirmed")
+        ? t("boardColDone")
         : key === "waiting"
           ? t("boardColDecision")
-          : key === "delivered"
-            ? t("boardColReview")
-            : key === "failed"
-              ? t("boardColFailed")
-              : t(GROUP_LABEL[key] || "boardColQueued");
+          : key === "failed"
+            ? t("boardColFailed")
+            : t(GROUP_LABEL[key] || "boardColQueued");
     return `<span class="rt-chip is-${api.escapeHtml(key)}">${api.escapeHtml(label)}</span>`;
   }
 
@@ -468,7 +466,6 @@ export function createRoundtableBoard(api) {
         queued: "rtCmdQueued",
         running: "rtCmdRunning",
         waiting: "rtCmdWaiting",
-        delivered: "rtCmdDelivered",
         failed: "rtCmdFailed",
         done: "rtCmdDone",
       }[key] || "rtCmdRunning";

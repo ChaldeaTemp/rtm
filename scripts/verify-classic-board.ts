@@ -41,12 +41,12 @@ const mixed = [
 const m = buildClassicModel(mixed);
 check("queued bank", m.groups.queued.map((c: Json) => c.groupId).join() === "q1,q2");
 check("running bank excludes waiting tasks", m.groups.running.map((c: Json) => c.groupId).join() === "r1");
-check("needs-you bank holds waiting, delivered and failed",
-  m.groups.attention.map((c: Json) => c.groupId).sort().join() === ["d1", "f1", "w-int", "w-perm", "w-q", "w-stall"].sort().join());
-check("done stays off the three banks", m.done.length === 1 && m.done[0].groupId === "done1");
-check("active total equals the three LCD readings", m.active === m.groups.queued.length + m.groups.running.length + m.groups.attention.length && m.active === 9);
+check("needs-you bank holds only waiting and failed",
+  m.groups.attention.map((c: Json) => c.groupId).sort().join() === ["f1", "w-int", "w-perm", "w-q", "w-stall"].sort().join());
+check("done stays off the three banks", m.done.map((c: Json) => c.groupId).join() === "d1,done1");
+check("active total equals the three LCD readings", m.active === m.groups.queued.length + m.groups.running.length + m.groups.attention.length && m.active === 8);
 check("reason readings add up to the needs-you bank",
-  m.reasons.decision + m.reasons.review + m.reasons.failed === m.groups.attention.length && m.reasons.decision === 4 && m.reasons.review === 1 && m.reasons.failed === 1);
+  m.reasons.decision + m.reasons.failed === m.groups.attention.length && m.reasons.decision === 4 && m.reasons.failed === 1);
 check("waiting sub-reasons keep the server priority",
   waitingReasonOf(mixed[3]) === "permission" && waitingReasonOf(mixed[6]) === "stalled" &&
   waitingReasonOf(card("x", "running", { waiting: true }, { interrupted: true, stalled: true })) === "interrupted");

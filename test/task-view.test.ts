@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error plain browser module without declarations
-import { homeCards, isPlaceholderGroup, visibleTaskGroups, workflowSessionView } from "../src/ui/task-view.js";
+import { boardStatus, homeCards, isPlaceholderGroup, visibleTaskGroups, workflowSessionView } from "../src/ui/task-view.js";
 
 // @ts-expect-error plain browser module without declarations
 import { buildClassicModel } from "../src/ui/board-classic-model.js";
+
+// @ts-expect-error plain browser module without declarations
+import { modelIdentity, shortModelName } from "../src/ui/session-groups.js";
+
+test("roundtable identifies Kimi versions and MiMo effort variants without changing the model ID", () => {
+  for (const id of ["kimi-code/k3.1-pro", "kimi-code/k3-256k", "k3.1-pro-highspeed"]) {
+    assert.deepEqual(modelIdentity({ currentModelId: id }, "", "OpenCode"), { index: 2, name: "Kimi", model: id });
+  }
+  for (const effort of ["low", "medium", "high"]) {
+    const id = "xiaomi-token-plan-cn/mimo-v2.6-flash/" + effort;
+    assert.equal(shortModelName(id), "mimo-v2.6-flash");
+    assert.deepEqual(modelIdentity(null, id, "OpenCode"), { index: 5, name: "MiMo", model: id });
+  }
+  assert.equal(modelIdentity({ tokenTotals: { modelId: "xiaomi/mimo-v2.6-pro/high" } }, "", "Kimi").name, "MiMo");
+  assert.equal(modelIdentity(null, "openai/deepseek-chat", "Mimo").name, "DeepSeek");
+  assert.equal(modelIdentity(null, "custom/unknown", "Kimi").index, -1);
+});
 
 test("workflow tab titles follow the assigned step and keep routing and review distinct", () => {
   const worker = { role: "sub", sessionKey: "agent:one", label: "wf-b" };
@@ -80,6 +97,28 @@ test("home includes workbench turns without enqueuing a task or duplicating boar
   assert.deepEqual(snapshot.boardCards, [published]);
   assert.equal("board" in group, false);
   assert.deepEqual(homeCards(s, () => false), []);
+});
+
+test("old and new deliveries leave attention and reflect live follow-ups in all skins", () => {
+  const { state: s } = state();
+  for (const status of ["delivered", "done"]) {
+    const group = { groupId: "job", board: { status, deliveredAt: 100 } };
+    const snapshot = { ...s, boardCards: [group], taskGroups: new Map([["job", group]]),
+      pendingPermissions: new Map(), workflows: new Map() };
+    const finished = homeCards(snapshot, () => false);
+    assert.equal(buildClassicModel(finished).done.length, 1);
+    assert.equal(buildClassicModel(finished).groups.attention.length, 0);
+    assert.equal(boardStatus(group, finished), "done");
+    const live = homeCards(snapshot, () => true);
+    assert.equal(boardStatus(group, live), "running");
+    assert.equal(buildClassicModel(live).groups.running.length, 1);
+    snapshot.pendingPermissions.set("p", { groupId: "job" });
+    assert.equal(boardStatus(group, homeCards(snapshot, () => true)), "waiting");
+    snapshot.pendingPermissions.clear();
+    snapshot.workflows.set("job", { status: "running" });
+    assert.equal(boardStatus(group, homeCards(snapshot, () => false)), "running");
+    assert.equal(group.board.status, status);
+  }
 });
 
 test("workbench waits, workflows and project filters follow the same task group", () => {

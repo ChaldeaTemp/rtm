@@ -7,6 +7,7 @@ import { t } from "./hub/i18n.js";
 import { checkAdaptersHealth, PROJECT_ROOT } from "./hub/process-tree.js";
 import { AgentHubServer, readRuntimeFile } from "./hub/server.js";
 import { createDesktopShortcut, planDesktopLaunch, saveDesktopPrefs } from "./desktop.js";
+import { DesktopUpdates, Installations, packageVersion, updateRoot } from "./updates.js";
 import { runRepl } from "./cli/repl.js";
 import { openInteractiveWindow } from "./ui/launcher.js";
 import { appendCrashLog, superviseDesktop, SUPERVISED_ENV } from "./supervisor.js";
@@ -196,7 +197,11 @@ async function main(): Promise<void> {
     }
   };
 
+  const updates = opts.command === "desktop" && process.env[SUPERVISED_ENV] && !process.env.RTM_DISABLE_UPDATES
+    ? new DesktopUpdates(new Installations(updateRoot(installDataDir(PROJECT_ROOT))), packageVersion(PROJECT_ROOT))
+    : undefined;
   hub = new AgentHubServer({
+    updates,
     baseCwd: opts.cwd,
     port: opts.port,
     defaultLead,
@@ -234,6 +239,11 @@ async function main(): Promise<void> {
   });
 
   const url = await hub.start(opts.port);
+  if (process.send && process.env[SUPERVISED_ENV]) process.send("rtm-ready");
+  if (updates) {
+    void updates.check();
+    setInterval(() => void updates.check(), 12 * 60 * 60_000).unref();
+  }
 
   try {
     if (opts.command === "exec") {

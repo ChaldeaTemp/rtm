@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BoardDeliverable, TaskBoardInfo } from "../types.js";
 
-export type BoardAction = "confirm" | "reject" | "cancel" | "retry" | "resume";
+export type BoardAction = "reject" | "cancel" | "retry" | "resume";
 
 const BOARD_REPORT_INSTRUCTIONS =
   '\n\n<task_board>\nThis task was published on the task board. When the work is finished, call the `task_report` tool with outcome "delivered", a short summary, and every deliverable (files as paths relative to the working directory). If the task cannot be done, call `task_report` with outcome "failed" and the reason. Do not end without calling it: the board only frees this task\'s slot when you report.\n</task_board>';
@@ -92,18 +92,8 @@ export function applyBoardAction(
   ctx: { now: number; note?: string; earliestQueuedAt?: number },
 ): TaskBoardInfo {
   switch (action) {
-    case "confirm": {
-      if (board.status !== "delivered") {
-        throw new Error(`Cannot confirm task in status ${board.status}`);
-      }
-      return {
-        ...board,
-        status: "done",
-        closedAt: ctx.now,
-      };
-    }
     case "reject": {
-      if (board.status !== "delivered") {
+      if (board.status !== "done") {
         throw new Error(`Cannot reject task in status ${board.status}`);
       }
       if (!ctx.note || !ctx.note.trim()) {

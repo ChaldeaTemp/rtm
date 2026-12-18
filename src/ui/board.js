@@ -19,7 +19,6 @@ const BOARD_STATE = {
   models: undefined,
   leadTouched: false,
   common: "",
-  confirmedOpen: false,
   submitting: false,
   errorText: "",
   actionBusyIds: new Set(),
@@ -501,9 +500,8 @@ function getCardActions(card, columnKey) {
   if (card.workbenchOnly) return [];
   const status = card.board.status;
   const cancel = { action: "cancel", label: t("boardActionCancel"), cls: "is-secondary" };
-  if (status === "delivered") {
+  if (status === "done") {
     return [
-      { action: "confirm", label: t("boardActionConfirm"), cls: "is-primary" },
       { action: "reject", label: t("boardActionReject"), cls: "is-warning" },
     ];
   }
@@ -579,10 +577,10 @@ function createCardElement(card, columnKey) {
   }
 
   let extraBodyHtml = "";
-  if ((columnKey === "delivered" || isDone) && summary) {
+  if (isDone && summary) {
     extraBodyHtml += `<div class="board-card-summary">${escapeHtml(summary)}</div>`;
   }
-  if ((columnKey === "delivered" || isDone) && deliverables.length > 0) {
+  if (isDone && deliverables.length > 0) {
     const itemsHtml = deliverables.map((item, index) => renderDeliverable(card, item, index)).join("");
     extraBodyHtml += `
       <div class="board-card-deliverables">
@@ -636,17 +634,16 @@ const SIMPLE_COLUMN_LABELS = {
   queued: "boardColQueued",
   running: "boardColRunning",
   waiting: "boardColDecision",
-  delivered: "boardColReview",
   failed: "boardColFailed",
-  done: "boardColConfirmed",
+  done: "boardColDone",
 };
 
 function cardHint(card, key) {
   if (key === "idle") return tr("可继续", "Ready to resume");
   if (key === "waiting") return getWaitingBadgeInfo(card).text;
-  if (key === "delivered") return t("boardReviewHint", card.board.deliverables?.length || 0);
+  if (key === "done" && card.board.deliverables?.length) return t("boardDeliverablesCount", card.board.deliverables.length);
   if (key === "failed") return card.board.failReason || t("boardFailedHint");
-  return t({ queued: "boardQueuedHint", running: "boardRunningHint", done: "boardColConfirmed" }[key]);
+  return t({ queued: "boardQueuedHint", running: "boardRunningHint", done: "boardColDone" }[key]);
 }
 
 function createSimpleCard(card, key, pick) {
@@ -719,7 +716,7 @@ function renderSimpleFilters(allCards, filtered) {
   for (const btn of dom.attentionButtons) {
     const key = btn.dataset.boardAttention;
     const count = filtered.filter((card) => getColumnKey(card) === key).length;
-    btn.textContent = t(key === "waiting" ? "boardDecisionCount" : "boardReviewCount", count);
+    btn.textContent = t("boardDecisionCount", count);
   }
 }
 
@@ -841,7 +838,7 @@ function renderTaskDetail(detail, card) {
     ? t("boardStartedAt", new Date(info.startedAt).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" }))
     : "";
   const decision = key === "waiting" ? getDecisionContext(card) : "";
-  const deliverables = (key === "delivered" || key === "done") ? info.deliverables || [] : [];
+  const deliverables = key === "done" ? info.deliverables || [] : [];
   const back = detail.bucket || detail.panel
     ? `<button type="button" class="board-card-btn" data-board-overlay-ui="back">${th("boardBackToList")}</button>`
     : "";
@@ -1166,7 +1163,6 @@ function renderColumns() {
     queued: [],
     running: [],
     waiting: [],
-    delivered: [],
     done: [],
     failed: [],
   };
@@ -1177,7 +1173,7 @@ function renderColumns() {
     { key: "queued", label: t("boardColQueued"), items: buckets.queued },
     { key: "running", label: t("boardColRunning"), items: buckets.running },
     { key: "waiting", label: t(simple ? "boardColDecision" : "boardColWaiting"), items: buckets.waiting },
-    { key: "delivered", label: t(simple ? "boardColReview" : "boardColDelivered"), items: buckets.delivered, doneItems: buckets.done },
+    { key: "done", label: t("boardColDone"), items: buckets.done },
     { key: "failed", label: t("boardColFailed"), items: buckets.failed },
     ...(buckets.idle.length ? [{ key:"idle", label:tr("可继续","Ready to resume"), items:buckets.idle }] : []),
   ];
@@ -1185,8 +1181,6 @@ function renderColumns() {
   const scrollPositions = new Map();
   const active = document.activeElement;
   const activeColumn = active?.closest("[data-column]");
-  const confirmed = dom.columnsWrap.querySelector(".board-confirmed-details");
-  if (confirmed) BOARD_STATE.confirmedOpen = confirmed.open;
   for (const col of dom.columnsWrap.children) {
     scrollPositions.set(col.dataset.column, col.querySelector(".board-col-body").scrollTop);
   }
@@ -1219,7 +1213,7 @@ function renderColumns() {
     const bodyEl = document.createElement("div");
     bodyEl.className = "board-col-body";
 
-    if (col.items.length === 0 && (!col.doneItems || col.doneItems.length === 0)) {
+    if (col.items.length === 0) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "board-col-empty";
       emptyEl.textContent = t(simple && !cards.length && (BOARD_STATE.search.trim() || BOARD_STATE.project)
@@ -1229,25 +1223,6 @@ function renderColumns() {
       for (const card of col.items) {
         bodyEl.appendChild(createColumnCard(card, col.key));
       }
-    }
-
-    if (col.key === "delivered" && Array.isArray(col.doneItems) && col.doneItems.length > 0) {
-      const detailsEl = document.createElement("details");
-      detailsEl.className = "board-confirmed-details";
-      detailsEl.open = BOARD_STATE.confirmedOpen;
-
-      const summaryEl = document.createElement("summary");
-      summaryEl.className = "board-confirmed-summary";
-      summaryEl.textContent = t(simple ? "boardAcceptedSection" : "boardConfirmedSection", col.doneItems.length);
-      detailsEl.appendChild(summaryEl);
-
-      const confirmedList = document.createElement("div");
-      confirmedList.className = "board-confirmed-list";
-      for (const doneCard of col.doneItems) {
-        confirmedList.appendChild(createColumnCard(doneCard, simple ? "done" : "delivered"));
-      }
-      detailsEl.appendChild(confirmedList);
-      bodyEl.appendChild(detailsEl);
     }
 
     colEl.appendChild(bodyEl);
@@ -1299,7 +1274,6 @@ function mountBoardScreen() {
     <div class="board-main">
       <div class="board-attention board-simple-only">
         <button type="button" class="board-attention-btn is-waiting" data-board-attention="waiting" aria-haspopup="dialog"></button>
-        <button type="button" class="board-attention-btn is-delivered" data-board-attention="delivered" aria-haspopup="dialog"></button>
       </div>
       <section class="board-publisher">
         <div id="boardBriefList" class="board-brief-list"></div>
