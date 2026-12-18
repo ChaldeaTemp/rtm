@@ -706,7 +706,7 @@ export class AgentRegistry {
         conn.agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
           clientCapabilities: {},
-          clientInfo: { name: "agent-hub-probe", version: "0.2.0" },
+          clientInfo: { name: "agent-hub-probe", version: "0.3.0" },
         }),
         timeoutPromise,
         spawnFailed,

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 — 2026-12-18
+
+### Task board and conversations
+
+- Classic overview and focus now show the same active sessions. Cancelled and completed
+  sessions stay in the full list. The overflow count only includes hidden active sessions.
+- Roundtable uses pixel portraits based on the model. All three skins group sessions by
+  agent and show the newest sessions first.
+- Submitting the delivery report completes the task automatically. A follow-up reopens it.
+  Workflow reviews still run as configured.
+- The answer field keeps focus while agents send updates. Expanded workflow details
+  stay within the window.
+- Usage analysis groups lead and delegate sessions by task. Choose a session to update
+  its totals and daily heatmap.
+- **Show in folder** opens the containing folder even for files without an inline preview.
+  If the running hub predates this feature, the reader offers to copy the folder path.
+
+### Settings and updates
+
+- Choose a limit of 1–100 consecutive automatic lead turns under Settings → General.
+  The default is 16. A user message resets the counter.
+- Desktop updates check GitHub Releases at startup and every 12 hours. Choose stable
+  (default), preview or off. RTM verifies the download, prepares it separately and
+  switches on the next full launch. A failed startup rolls back to the previous build.
+- Fixed Kimi and MiMo model labels and handling of MiMo model identifiers after an
+  agent update. Task model permissions stay in effect.
+
 ## 0.2.0 — 2026-12-18
 
 ### Workbench and workflows

@@ -86,14 +86,14 @@ See which skills each agent loads natively or gets through RTM. Enable or disabl
 
 You'll need Node.js 22+ and at least one configured agent. Connect two to try agent-to-agent communication. RTM runs locally from source and connects to agents through the Agent Client Protocol (ACP).
 
-Download **`rtm-0.2.0-source.zip`** from [Release v0.2.0](https://github.com/ChaldeaTemp/rtm/releases/tag/v0.2.0), extract it, and open a terminal in the extracted `rtm-0.2.0` folder. Run `npm ci`, `npm run build`, then `npm run desktop`. The release includes `SHA256SUMS.txt` to verify the download. Node.js, dependencies and agent credentials are not included.
+Download **`rtm-0.3.0-source.zip`** from [Release v0.3.0](https://github.com/ChaldeaTemp/rtm/releases/tag/v0.3.0), extract it, and open a terminal in the extracted `rtm-0.3.0` folder. Run `npm ci`, `npm run build`, then `npm run desktop`. The release includes `SHA256SUMS.txt` to verify the download. Node.js, dependencies and agent credentials are not included.
 
 Desktop builds from 0.3.0-rc.1 support background updates in [Settings → General](guide/README.en.md). Updates keep the original launchers and task data. To publish an update, match the GitHub Release tag `vX.Y.Z` to the package version, attach `rtm-X.Y.Z-source.zip` with the source and lockfile, and include its SHA-256 and filename in `SHA256SUMS.txt`. Mark preview builds as prereleases.
 
 Or check out the same release with Git:
 
 ```bash
-git clone --branch v0.2.0 --depth 1 https://github.com/ChaldeaTemp/rtm.git
+git clone --branch v0.3.0 --depth 1 https://github.com/ChaldeaTemp/rtm.git
 cd rtm
 npm ci
 npm run build
