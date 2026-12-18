@@ -51,6 +51,19 @@ test("only release code is extracted and unsafe or mismatched packages fail", as
   await assert.rejects(extractSource(await zip.generateAsync({ type: "nodebuffer" }), "1.0.0", tmp()), /Invalid archive/);
 });
 
+test("redirected profiles preserve the last valid pointer if a copy is interrupted", t => {
+  const repo = new Installations(tmp());
+  const active = { version: "1.0.0", id: "build-111111" };
+  t.mock.method(fs, "renameSync", () => { throw Object.assign(new Error("redirected"), { code: "EXDEV" }); });
+  repo.save({ channel: "stable", active });
+  repo.save({ channel: "preview", active });
+  assert.equal(repo.read().channel, "preview");
+  fs.writeFileSync(path.join(repo.root, "versions.json"), "{");
+  assert.deepEqual(repo.read(), { channel: "stable", active });
+  repo.save({ channel: "off", active });
+  assert.equal(repo.read().channel, "off");
+});
+
 test("stage a verified release, retain the running version, roll back and suppress retry", async t => {
   const repo = new Installations(tmp());
   const old = { version: "1.0.0", id: "build-111111" };

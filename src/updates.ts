@@ -31,9 +31,12 @@ export class Installations {
   constructor(readonly root: string) {}
 
   read(): State {
+    const file = path.join(this.root, "versions.json");
+    const load = (name: string) => schema.parse(JSON.parse(fs.readFileSync(name, "utf8")));
     try {
-      return schema.parse(JSON.parse(fs.readFileSync(path.join(this.root, "versions.json"), "utf8")));
+      return load(file);
     } catch (error) {
+      if (fs.existsSync(file + ".bak")) return load(file + ".bak");
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { channel: "stable" };
       throw error;
     }
@@ -44,7 +47,16 @@ export class Installations {
     const file = path.join(this.root, "versions.json");
     const tmp = file + "." + process.pid;
     fs.writeFileSync(tmp, JSON.stringify(schema.parse(state), null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    try {
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      // Redirected Windows profiles can report EXDEV even within the same folder.
+      // Preserve the last valid state in case the non-atomic copy is interrupted.
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      fs.writeFileSync(file + ".bak", JSON.stringify(this.read()), { mode: 0o600, flush: true });
+      fs.copyFileSync(tmp, file);
+      fs.unlinkSync(tmp);
+    }
   }
 
   async stage(bytes: Buffer, version: string, signal: AbortSignal) {
