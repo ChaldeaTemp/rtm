@@ -477,7 +477,6 @@ function getWaitingReason(card) {
 
 function getBoardCards() {
   const state = getHubState();
-  if (currentSkin() === "roundtable") return state.boardCards || [];
   return homeCards(state, getApp().isGroupBusy);
 }
 
@@ -1113,14 +1112,14 @@ function directStateKey(cards) {
   return JSON.stringify(cards.filter(c => c.workbenchOnly).map(c => [c.groupId,c.board.status,c.waitingReason]));
 }
 function renderActivity() {
-  if (!dom.screen || dom.screen.hidden || currentSkin() === "roundtable") return;
+  if (!dom.screen || dom.screen.hidden) return;
   // Workbench turns can change category without a board_updated event.
   if (directStateKey(getBoardCards()) !== homeStateKey) {
     renderTopbar();
     renderColumns();
     return;
   }
-  if (currentSkin()==="classic") {scenes.classic.render();return}
+  if (activeScene()) {activeScene().render();return}
   if (!dom.termView || !dom.screen.classList.contains("board-simple")) return;
   const card = getBoardCards().find(c => c.groupId === selectedTask);
   if (!card) {
@@ -1535,6 +1534,10 @@ const sceneApi = {
   mountPublisher,
   restorePublisher,
   openSettings: (tab) => getApp().openSettings?.(tab),
+  openStream(groupId, streamKey) {
+    getApp().selectGroup(groupId, streamKey);
+    getApp().setScreenMode("workbench");
+  },
   openWorkbench: (groupId) => (groupId ? getApp().openPendingTask?.(groupId) : getApp().setScreenMode?.("workbench")),
   getLeadLabel: (card) => getApp().agentName?.(card?.leadAgent) || card?.leadAgent || "",
 };

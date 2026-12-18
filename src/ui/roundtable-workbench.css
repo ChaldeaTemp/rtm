@@ -1,404 +1,300 @@
-/* =========================================================
-   Roundtable skin: command terminal (workbench, settings and shared dialogs)
-   Loaded after styles.css: it retunes the roundtable tokens to the operations-room palette
-   and adds materials. DOM, IDs and behaviour are untouched. Remove this file and
-   board-roundtable.css to fall back to the previous roundtable look.
-   ========================================================= */
-
+/* Reading surfaces inherit the same blue and white as the quest board. */
+body[data-skin="roundtable"] {
+  --bg: #fff;
+  --bg-panel: #f1f8ff;
+  --bg-elevated: #fbfdff;
+  --ink: #1b3148;
+  --muted: #536f8b;
+  --faint: #72889b;
+  --line: #d0e2ef;
+  --line-strong: #a4c6de;
+  --line-soft: #dfebf4;
+  --soft: #eff7ff;
+  --accent: #10589d;
+  --accent-soft: #e4f3ff;
+  --on-ink: #fff;
+  --rt-gold: var(--accent);
+  --rt-gold-soft: var(--accent-soft);
+  --rt-gold-bright: #157bc2;
+  --loom-accent: var(--accent);
+  --loom-line: var(--line);
+  --loom-amber: var(--warn);
+}
 body.dark[data-skin="roundtable"] {
-  --rt-gold: #e8cfa0;
-  --rt-gold-bright: #f1d7a7;
-  --rt-gold-soft: rgba(232, 207, 160, 0.14);
-  --bg: #0b1628;
-  --bg-panel: #0d1b30;
-  --bg-elevated: #132439;
-  --ink: #dce7f1;
-  --muted: #a3b6c8;
-  --faint: #7d93a8;
-  --line: rgba(115, 148, 171, 0.26);
-  --line-strong: rgba(150, 184, 205, 0.42);
-  --line-soft: rgba(115, 148, 171, 0.14);
-  --soft: rgba(167, 212, 233, 0.06);
-  --accent: var(--rt-gold);
-  --accent-soft: var(--rt-gold-soft);
-  --on-ink: #10203a;
-  --rt-cyan-ui: #9cdce7;
-  --rt-glass: linear-gradient(145deg, #142a42f2, #0b182cf5);
-  --rt-glass-strong: linear-gradient(100deg, #1f3449, #0e1d31 70%);
+  --bg: #0f1c2b;
+  --bg-panel: #142639;
+  --bg-elevated: #1a3046;
+  --ink: #e2efff;
+  --muted: #a4bbce;
+  --faint: #88a4bd;
+  --line: #27445f;
+  --line-strong: #3f6381;
+  --line-soft: #213954;
+  --soft: #213954;
+  --accent: #83caff;
+  --accent-soft: #193b59;
+  --on-ink: #102234;
+  --rt-gold-bright: #ade1ff;
 }
-
-body:not(.dark)[data-skin="roundtable"] {
-  --rt-gold: #8a642d;
-  --rt-gold-bright: #a57a39;
-  --rt-gold-soft: rgba(138, 100, 45, 0.12);
-  --bg: #edf1f2;
-  --bg-panel: #e1e9ec;
-  --bg-elevated: #f6f8f7;
-  --ink: #1f3a50;
-  --muted: #4c677c;
-  --faint: #546b7e;
-  --line: rgba(73, 111, 139, 0.24);
-  --line-strong: rgba(73, 111, 139, 0.44);
-  --line-soft: rgba(73, 111, 139, 0.12);
-  --soft: rgba(40, 108, 128, 0.06);
-  --accent: var(--rt-gold);
-  --accent-soft: var(--rt-gold-soft);
-  --on-ink: #f6f8f7;
-  --rt-cyan-ui: #286c80;
-  --rt-glass: linear-gradient(145deg, #dce7ebf2, #e8eef0f5);
-  --rt-glass-strong: linear-gradient(100deg, #d0dee5, #e9efef);
+.rt-portrait {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  image-rendering: auto;
 }
-
-/* The terminal sits in front of the same room, kept low-contrast and still for reading. */
-body[data-skin="roundtable"] .workbench {
-  background:
-    linear-gradient(#081528ec, #09182cf7),
-    url("/ui/scenes/roundtable-room.jpg") center / cover;
-}
-
-body:not(.dark)[data-skin="roundtable"] .workbench {
-  background:
-    linear-gradient(#e4eceff7, #edf1f3f9),
-    url("/ui/scenes/roundtable-room.jpg") center / cover;
-}
-
-body[data-skin="roundtable"] .sidebar,
-body[data-skin="roundtable"] .inspector {
-  background: var(--rt-glass);
-  border-color: var(--line);
-}
-
-body.dark[data-skin="roundtable"] .stage,
-body:not(.dark)[data-skin="roundtable"] .stage {
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
-}
-
-body[data-skin="roundtable"] .brand-bar {
-  background: var(--rt-glass-strong);
-  border-bottom-color: var(--line-strong);
-}
-
-body[data-skin="roundtable"] .brand-title {
-  font-family: var(--rt-serif);
-  letter-spacing: 2px;
-}
-
-body[data-skin="roundtable"] .cwd-line {
-  font-family: var(--mono);
-  color: var(--rt-cyan-ui);
-}
-
-/* Header of the mission channel: serif title, a gold rule beneath. */
-body[data-skin="roundtable"] .stage-header {
-  position: relative;
-  padding-top: 16px;
-  padding-bottom: 14px;
-  border-bottom-color: var(--line);
-}
-
-body[data-skin="roundtable"] .stage-header::after {
-  content: "";
-  position: absolute;
-  left: 22px;
-  bottom: -1px;
-  width: 64px;
-  height: 1px;
-  background: var(--rt-gold);
-}
-
-/* Terminal eyebrows: decorative English captions, the localised labels stay in the DOM. */
-body[data-skin="roundtable"] :is(.stage-header, .insp-head, .brand-bar) {
-  position: relative;
-}
-
-body[data-skin="roundtable"] .stage-header {
-  padding-top: 28px;
-}
-
-body[data-skin="roundtable"] .insp-head {
-  padding-top: 28px;
-}
-
-body[data-skin="roundtable"] .brand-bar {
-  padding-top: 26px;
-}
-
-body[data-skin="roundtable"] :is(.stage-header, .insp-head, .brand-bar)::before {
-  position: absolute;
-  top: 10px;
-  left: 22px;
-  font: 9px var(--mono);
-  letter-spacing: 2.4px;
-  color: var(--rt-cyan-ui);
-  pointer-events: none;
-}
-
-body[data-skin="roundtable"] .stage-header::before { content: "MISSION CHANNEL"; }
-body[data-skin="roundtable"] .insp-head::before { content: "MISSION STATUS"; left: 16px; }
-body[data-skin="roundtable"] .brand-bar::before { content: "CURRENT PROJECT"; left: 12px; }
-
-body[data-skin="roundtable"] .stage-task-title {
-  font-family: var(--rt-serif);
-  font-size: 22px;
-  font-weight: 500;
-  letter-spacing: 1px;
-}
-
-body[data-skin="roundtable"] .stage-mode-bar {
-  background: transparent;
-  border-bottom-color: var(--line);
-}
-
-body[data-skin="roundtable"] .mode-tab {
-  font-size: 13px;
-}
-
-body[data-skin="roundtable"] .session-tabs {
-  border-bottom-color: var(--line);
-}
-
-/* Task tree: archive-like rows with a gold marker on the active task. */
-body[data-skin="roundtable"] .group-card {
-  border-radius: 0;
-  border-color: transparent;
-  border-bottom-color: var(--line-soft);
-  background: transparent;
-}
-
-body[data-skin="roundtable"] .group-card:hover {
-  background: var(--soft);
-}
-
-/* Messages: replies are unframed text; only what was said to the agent carries a fill. */
-body[data-skin="roundtable"] .msg-bubble {
-  border-radius: 0;
-}
-
-body[data-skin="roundtable"] .msg-entry.role-user .msg-bubble,
-body[data-skin="roundtable"] .msg-entry[data-role="user"] .msg-bubble {
-  background: color-mix(in srgb, var(--rt-cyan-ui) 9%, var(--bg-elevated));
-}
-
-/* Things that need the user are gold and stand out from the conversation. */
-body[data-skin="roundtable"] .perm-banner {
-  border-radius: 0;
-  border-color: color-mix(in srgb, var(--rt-gold) 55%, var(--line));
-  border-left: 3px solid var(--rt-gold);
-  background: linear-gradient(100deg, color-mix(in srgb, var(--rt-gold) 14%, transparent), color-mix(in srgb, var(--rt-gold) 5%, transparent));
-  color: var(--ink);
-}
-
-body[data-skin="roundtable"] .perm-banner::before {
-  content: "DECISION REQUIRED";
-  font: 9px var(--mono);
-  letter-spacing: 2.2px;
-  color: var(--rt-gold);
-}
-
-/* Composer: a framed command input. */
-body[data-skin="roundtable"] .composer-box {
-  border-radius: 0;
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  border-color: var(--line-strong);
-}
-
-body[data-skin="roundtable"] .composer-box:focus-within {
-  border-color: var(--rt-gold);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rt-gold) 40%, transparent);
-}
-
-body[data-skin="roundtable"] .composer-wrap {
-  background: transparent;
-}
-
-body[data-skin="roundtable"] :is(.perm-select, .text-input, .text-area) {
-  border-radius: 0;
-}
-
-body.dark[data-skin="roundtable"] :is(.perm-select, .text-input, .text-area) {
-  background: #0716297a;
-}
-
-/* Buttons: gold primary, hairline outline. */
-body[data-skin="roundtable"] .alma-btn-primary,
-body[data-skin="roundtable"] .alma-btn-primary:hover:not(:disabled) {
-  color: #152135;
-  background: linear-gradient(130deg, #f1d7a7, #c5a46c);
-  border-color: #e7c68f;
-}
-
-body:not(.dark)[data-skin="roundtable"] .alma-btn-primary,
-body:not(.dark)[data-skin="roundtable"] .alma-btn-primary:hover:not(:disabled) {
-  color: #fdf8ec;
-  background: linear-gradient(130deg, #a57a39, #7d5823);
-  border-color: #7d5823;
-}
-
-/* Inspector: mission status panel. */
-body[data-skin="roundtable"] .insp-head {
-  background: var(--rt-glass-strong);
-  border-bottom: 1px solid var(--line-strong);
-}
-
-body[data-skin="roundtable"] .insp-sec {
-  border-color: var(--line);
-}
-
-body[data-skin="roundtable"] .insp-sec > summary {
-  color: var(--muted);
-}
-
-/* Workflow and usage panels share the glass. */
-body[data-skin="roundtable"] :is(.stat-card, .breakdown-card, .wf-node) {
-  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
-  border-color: var(--line);
-}
-
-body[data-skin="roundtable"] .wf-canvas-wrap {
-  background: color-mix(in srgb, var(--bg-panel) 70%, transparent);
-}
-
-/* Settings and modal dialogs adopt the dossier frame. */
-body[data-skin="roundtable"] :is(.settings-dialog, .alma-modal-card) {
-  background: var(--rt-glass);
-  border: 1px solid #a98f65;
-  border-radius: 0;
-}
-
-body.dark[data-skin="roundtable"] *::-webkit-scrollbar-thumb {
-  background: rgba(150, 184, 205, 0.28);
-}
-
-/* Mission terminal: framed instruments around an uncluttered reading surface. */
-body[data-skin="roundtable"] .workbench {
-  --rt-frame: color-mix(in srgb, var(--rt-gold) 38%, var(--line));
-  gap: 12px;
-  padding: 12px;
-  grid-template-columns: 264px minmax(0, 1fr) 288px;
-}
-body[data-skin="roundtable"] .workbench.inspector-collapsed {
-  grid-template-columns: 264px minmax(0, 1fr);
-  column-gap: 12px;
-}
-body[data-skin="roundtable"] .workbench.has-no-task {
-  grid-template-columns: 264px minmax(0, 1fr);
-}
-body[data-skin="roundtable"] :is(.sidebar, .stage, .inspector) {
-  border: 1px solid var(--rt-frame);
-  box-shadow: 0 12px 32px #00000012, inset 0 1px color-mix(in srgb, var(--rt-gold) 14%, transparent);
-}
-body[data-skin="roundtable"] .sidebar {
-  background: var(--rt-glass);
-}
-body[data-skin="roundtable"] .brand-bar {
-  padding: 32px 16px 18px;
-}
-body[data-skin="roundtable"] .brand-bar::before { top: 13px; left: 16px; }
-body[data-skin="roundtable"] .brand-title { letter-spacing: 1px; }
-body[data-skin="roundtable"] .new-task-area { padding-top: 16px; padding-bottom: 14px; }
-/* The sidebar is the framed container. Task rows inside it are separated by a hairline, and
-   the open one is marked by the gold bar and a fill, not by another frame. */
-body[data-skin="roundtable"] .group-card {
-  margin-bottom: 0;
-  padding: 12px 10px;
-}
-body[data-skin="roundtable"] .group-card.active {
-  border-color: transparent;
-  border-bottom-color: var(--line-soft);
-  box-shadow: inset 3px 0 var(--rt-gold);
-  background: linear-gradient(110deg, var(--rt-gold-soft), var(--soft));
-}
-body[data-skin="roundtable"] .group-row-top { flex-wrap: wrap; }
-body[data-skin="roundtable"] .group-title-wrap { flex-basis: calc(100% - 4px); }
-body[data-skin="roundtable"] .group-actions {
-  position: absolute;
-  right: 8px;
-  bottom: 10px;
-  background: var(--bg-panel);
-  border: 1px solid var(--line);
-  pointer-events: none;
-}
-body[data-skin="roundtable"] .group-card { position: relative; }
-body[data-skin="roundtable"] .group-card.active:not(:hover):not(:focus-within) .group-actions { opacity: 0; }
-body[data-skin="roundtable"] .group-card:is(:hover, :focus-within) .group-actions { opacity: 1; pointer-events: auto; }
-body[data-skin="roundtable"] .stage-mode-bar {
-  min-height: 48px;
-  background: color-mix(in srgb, var(--bg-panel) 80%, transparent);
-}
-body[data-skin="roundtable"] .mode-tab.active {
-  color: var(--ink);
-  box-shadow: inset 0 -2px var(--rt-gold);
-}
-body[data-skin="roundtable"] .stage-header {
-  min-height: 112px;
-  padding: 38px 24px 20px;
-  background: linear-gradient(90deg, var(--bg-panel) 36%, color-mix(in srgb, var(--bg-panel) 76%, transparent)),
-    url("/ui/scenes/roundtable-room.jpg") 58% 38% / cover;
-  border-bottom: 1px solid var(--rt-frame);
-  flex-wrap: wrap;
-  gap: 14px;
-}
-body[data-skin="roundtable"] .stage-header::before { top: 17px; left: 24px; }
-body[data-skin="roundtable"] .stage-header::after { left: 24px; width: 100px; }
-body[data-skin="roundtable"] .stage-task-title { font-size: 24px; line-height: 1.4; }
-body[data-skin="roundtable"] .stage-controls { flex-wrap: wrap; }
-body[data-skin="roundtable"] .messages {
-  background-image: linear-gradient(var(--line-soft), var(--line-soft));
-  background-size: 1px 100%;
-  background-position: 20px 0;
-  background-repeat: no-repeat;
-}
-/* The one mark a reply keeps in this skin: a thin rule down its left edge. */
-body[data-skin="roundtable"] .msg-entry.role-assistant .msg-bubble {
-  padding-left: 14px;
-  border-left: 2px solid color-mix(in srgb, var(--rt-cyan-ui) 48%, var(--line));
-}
-body[data-skin="roundtable"] .composer-box {
-  position: relative;
-  border-color: var(--rt-frame);
-  background: var(--rt-glass-strong);
-  box-shadow: 0 10px 30px #00000018;
-}
-body[data-skin="roundtable"] .composer-box .alma-box-label {
-  display: inline-block;
-  top: -10px;
-  left: 18px;
-  padding: 2px 10px;
-  color: var(--muted);
-  background: var(--bg-panel);
-  border: 1px solid var(--rt-frame);
-  font: 10px var(--mono);
-  letter-spacing: .08em;
-}
-body[data-skin="roundtable"] .composer-wrap { padding-top: 14px; }
-body[data-skin="roundtable"] .insp-head { min-height: 76px; padding-top: 34px; }
-body[data-skin="roundtable"] .insp-head::before { top: 15px; }
-body[data-skin="roundtable"] .insp-scroll { padding: 10px; }
-/* Sections of the inspector are divided by a rule (the base style); the inspector itself is
-   the only frame. Gold stays with things to act on, so headings use the muted ink. */
-body[data-skin="roundtable"] .insp-sec > summary {
-  padding: 12px;
-}
-body[data-skin="roundtable"] .insp-body { padding-top: 12px; }
-body[data-skin="roundtable"] .insp-empty { color: var(--muted); line-height: 1.8; }
-body[data-skin="roundtable"] .workbench-home {
-  position: relative;
-  padding: 48px;
-  margin: auto;
-  border: 1px solid var(--rt-frame);
-  border-top: 2px solid var(--rt-gold);
-  background: var(--rt-glass);
-  box-shadow: 0 24px 80px #00000018;
-}
-body[data-skin="roundtable"] .workbench-home h1 { font-family: var(--rt-serif); letter-spacing: .04em; }
-body[data-skin="roundtable"] .home-overview strong { color: var(--rt-gold); }
-/* Preserve the existing narrow-desktop inspector drawer. */
-@media (max-width: 1120px) {
-  body[data-skin="roundtable"] :is(.workbench, .workbench.inspector-collapsed, .workbench.has-no-task) {
-    grid-template-columns: 264px minmax(0, 1fr);
-    gap: 8px;
-    padding: 8px;
+.rt-gallery,
+.rt-terminal .rt-subs {
+  color-scheme: light;
+  max-height: 92dvh;
+  overflow: auto;
+  color: #142f53;
+  background: #fff;
+  box-shadow: 0 10px 50px #092f5c3d;
+  border: 1px solid #c9ddec;
+  &::backdrop {
+    background: #09234265;
   }
-  body[data-skin="roundtable"] .stage-header { padding-left: 18px; padding-right: 18px; }
-  body[data-skin="roundtable"] .workbench-home { padding: 32px; }
+  & header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: white;
+    padding: 8px 15px;
+    border-bottom: 1px solid #c9ddec;
+    font-size: 15px;
+  }
+  & button {
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  & header button {
+    font-size: 22px;
+    width: 32px;
+  }
+}
+.rt-gallery {
+  width: min(94vw, 480px);
+  padding: 0 22px;
+  & header {
+    margin: 0 -22px;
+  }
+  & .bigfig {
+    background: radial-gradient(ellipse, #fff 38%, #e2f1ff 80%, #d8ebff);
+    display: grid;
+    place-items: center;
+    margin: 0 -22px 0;
+    position: relative;
+  }
+  & .bigfig canvas {
+    width: 100%;
+    height: auto;
+    max-width: min(50vh, 440px);
+  }
+  & .gallery {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 5px;
+    align-items: center;
+    margin-top: 15px;
+  }
+  & .gallery button {
+    border-bottom: 2px solid transparent;
+    height: 48px;
+  }
+  & .gallery canvas {
+    width: 100%;
+    height: auto;
+    max-width: 44px;
+  }
+  & .gallery [aria-pressed="true"] {
+    background: #e1f2ff;
+    border-color: #1880ce;
+  }
+  & .credits {
+    font-size: 12px;
+    color: #4c617a;
+    line-height: 1.7;
+  }
+  & .credits a {
+    color: #125996;
+    text-decoration: underline;
+  }
+}
+body[data-skin="roundtable"][data-screen="workbench"] #workbench {
+  grid-template-rows: 40px minmax(0, 1fr);
+  background: var(--bg);
+  & .stage,
+  & .messages {
+    background: var(--bg);
+  }
+  & .cd-head {
+    border-color: var(--line);
+    color: var(--accent);
+  }
+  & .cd-head button,
+  & .cd-popup button {
+    font-family: var(--ui);
+  }
+  & .cd-head [data-desk="back"] {
+    font-family: Georgia, serif;
+    color: var(--accent);
+    letter-spacing: 1px;
+  }
+  & .cd-popup[data-menu="watch"] {
+    width: min(465px, 96vw);
+  }
+  & .cd-popup[data-menu="watch"] button span {
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  & .cd-popup[data-menu="watch"] small {
+    display: block;
+    color: var(--muted);
+    margin-top: 4px;
+    line-height: 1.6;
+  }
+  &.rt-reading #sessionTabs {
+    display: none;
+  }
+  & .agent-rail button {
+    font-family: var(--ui);
+    padding-block: 4px;
+  }
+  & .agent-rail button[aria-pressed="true"] {
+    background: var(--bg);
+  }
+  & .agent-rail button:not(.ag-lead) span,
+  & .agent-rail b {
+    font:
+      600 14px Georgia,
+      serif;
+  }
+  & .stage[data-view="chat"] #taskProgress {
+    order: -1;
+  }
+  & #progressTrack {
+    flex: 1 1 auto;
+  }
+  & #progressNow {
+    flex: 0 1 auto;
+    max-width: 40%;
+    color: var(--accent);
+    font-weight: 500;
+  }
+  & .role-assistant .msg-meta b {
+    font: bold 17px Georgia;
+    color: var(--accent);
+  }
+  & .role-assistant .msg-meta:after {
+    content: "";
+    height: 1px;
+    background: var(--line);
+    flex: 1;
+  }
+  & .role-user .msg-bubble {
+    background: var(--accent-soft);
+    padding: 6px 15px;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  }
+  & .msg-bubble {
+    line-height: 1.72;
+    font-size: 15px;
+  }
+  & .msg-entry {
+    margin-bottom: 0;
+  }
+  & .md-body table {
+    width: 100%;
+    font-size: 0.95em;
+  }
+  & .md-body th {
+    background: var(--bg-panel);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  & #taskProgress {
+    background: linear-gradient(105deg, var(--accent-soft), var(--bg-panel));
+  }
+  & #taskProgress summary {
+    padding: 6px 2%;
+    color: var(--accent);
+  }
+  & #progressTrack {
+    height: 6px;
+  }
+  & .messages {
+    gap: 14px;
+    padding: 12px max(3%, (100% - 1080px)/2);
+  }
+  & .composer-wrap {
+    padding: 5px max(2%, (100% - 1100px)/2) 9px;
+  }
+  & .composer-box {
+    border: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: var(--bg-elevated);
+    box-shadow: none;
+    padding: 6px 9px;
+  }
+  & .composer-input {
+    min-height: 32px;
+    padding: 5px 8px;
+  }
+  & .composer-input:placeholder-shown {
+    height: 32px !important;
+  }
+  @media (min-width: 740px) {
+    & .composer-box {
+      display: grid;
+      align-items: center;
+      grid-template-columns: minmax(210px, 32%) minmax(0, 1fr) auto;
+      gap: 6px;
+    }
+    & .composer-box > .composer-queue,
+    & .composer-box > .composer-attachments {
+      grid-column: 1/-1;
+    }
+    & .composer-foot {
+      display: contents;
+    }
+    & .composer-foot .composer-model-bar {
+      grid-column: 1;
+      grid-row: 3;
+      gap: 1px;
+    }
+    & .composer-input {
+      grid-column: 2;
+      grid-row: 3;
+      border: 1px solid var(--line);
+      background: var(--bg);
+    }
+    & .composer-actions {
+      grid-column: 3;
+      grid-row: 3;
+    }
+  }
+  & .composer-box:focus-within {
+    border-color: var(--accent);
+  }
+  & .composer-foot .alma-btn-primary {
+    background: var(--accent);
+    color: var(--on-ink);
+    border: 0;
+  }
+  & .wf-card {
+    background: var(--bg-panel);
+    border-left: 3px solid var(--accent);
+  }
+}
+@media (max-width: 710px) {
+  body[data-skin="roundtable"] .agent-rail .rt-portrait {
+    width: 24px;
+    height: 24px;
+  }
 }

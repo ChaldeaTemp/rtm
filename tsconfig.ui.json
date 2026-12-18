@@ -24,6 +24,8 @@
     "src/ui/task-view.js",
     "src/ui/board-classic-model.js",
     "src/ui/board-scene-config.js",
-    "src/ui/board-roundtable-globe.js"
+    "src/ui/board-roundtable-globe.js",
+    "src/ui/board-roundtable.js",
+    "src/ui/session-rail.js"
   ]
 }

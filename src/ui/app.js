@@ -1,4 +1,6 @@
 import { classicDesk } from "./classic-desk.js";
+import { modelIdentity, sessionProgress } from "./session-groups.js";
+import { portrait, paintPortraits } from "./roundtable-portraits.js";
 import { chooseDelegates, delegateLabel, editDelegates } from "./delegates.js";
 import { taskFiles, previewFile } from "./workspace-reader.js";
 import { terminal } from "./terminal.js";
@@ -394,7 +396,7 @@ function setStageView(view) {
   }
   const isChat = view === "chat";
   if (els.chatStageHeader) els.chatStageHeader.hidden = !isChat;
-  if (els.sessionTabs) els.sessionTabs.hidden = !isChat || !shouldShowSessionTabs();
+
   const wtBar = document.getElementById("subWorktreeBar");
   if (wtBar) wtBar.hidden = !isChat;
   if (els.permBanner) els.permBanner.hidden = !isChat;
@@ -417,14 +419,6 @@ function setStageView(view) {
   }
   refreshHeaderMetrics();
   window.HUB_APP?.onStateChange?.();
-}
-
-// The sidebar already lists a task's sub-sessions, and the inspector describes them. The tab
-// strip is the third place, so it only shows while a sub-session is open: there it says where
-// you are and keeps the siblings one click away.
-function shouldShowSessionTabs() {
-  const group = getActiveGroup();
-  return Boolean(group && isSubStream(STATE.activeStreamKey) && getGroupSubSessions(group.groupId).length > 0);
 }
 
 function appendLog(line) {
@@ -719,12 +713,20 @@ function refreshThemeSensitiveFrames() {
 
 function applySkin(skin) {
   const next = SKINS.includes(skin) ? skin : "modern";
+  const previous = document.body.dataset.skin;
   // 默认皮肤不带属性，其余皮肤靠 body[data-skin] 套用各自的配色和装饰
   if (next === "modern") delete document.body.dataset.skin;
   else document.body.dataset.skin = next;
   document.documentElement.dataset.skin = next;
   terminal.skinChanged();
   classicDesk.skinChanged();
+  if (previous !== next && (previous === "roundtable" || next === "roundtable")) {
+    els.promptInput.rows = next === "roundtable" ? 1 : 2;
+    if (!els.workbench.hidden) {
+      resizePromptInput();
+      renderMessages();
+    }
+  }
   document.querySelectorAll("#skinSeg button").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.skin === next);
   });
@@ -1752,7 +1754,6 @@ function renderStageHeaderAndTabs() {
   els.chatComposerWrap.hidden = !group || STATE.stageView !== "chat";
   if (!group) {
     els.stageTaskTitle.textContent = "";
-    els.sessionTabs.innerHTML = "";
     els.sessionTabs.hidden = true;
     document.getElementById("subWorktreeBar")?.remove();
     document.querySelector("main.stage")?.classList.remove("is-busy");
@@ -1797,40 +1798,6 @@ function renderStageHeaderAndTabs() {
     archivedBar.hidden = !group.archived;
     els.composerBox.hidden = Boolean(group.archived);
     els.leadSwitcher.classList.toggle("is-disabled", Boolean(group.archived));
-  }
-
-  // Sub-session tab bar (only visible in chat view so switching to workflow/telemetry never pops it back)
-  const subs = getGroupSubSessions(group.groupId);
-  if (!shouldShowSessionTabs()) {
-    els.sessionTabs.hidden = true;
-    els.sessionTabs.innerHTML = "";
-  } else {
-    els.sessionTabs.hidden = STATE.stageView !== "chat";
-    els.sessionTabs.innerHTML = "";
-    const leadStreamKey = `lead:${group.groupId}`;
-    const leadTab = document.createElement("button");
-    leadTab.type = "button";
-    leadTab.className = `session-tab${STATE.activeStreamKey === leadStreamKey ? " active" : ""}`;
-    leadTab.innerHTML = `<span class="dot ${isGroupBusy(group.groupId) ? "busy" : "idle"}"></span>${th("lead2", agentName(group.leadAgent))}`;
-    leadTab.onclick = () => selectGroup(group.groupId, leadStreamKey);
-    els.sessionTabs.appendChild(leadTab);
-
-    const orderedSubs = [...subs].sort((a, b) => {
-      const aHot = isSessionRunning(a.sessionKey) || a.status === "error" ? 0 : 1;
-      const bHot = isSessionRunning(b.sessionKey) || b.status === "error" ? 0 : 1;
-      return aHot - bHot;
-    });
-    for (const sub of orderedSubs) {
-      const key = `sub:${sub.sessionKey}`;
-      const subRunning = isSessionRunning(sub.sessionKey);
-      const tab = document.createElement("button");
-      tab.type = "button";
-      tab.className = `session-tab is-sub${STATE.activeStreamKey === key ? " active" : ""}`;
-      tab.title = sub.workflowAlias ? sub.label + " · " + sub.workflowAlias : sub.sessionKey;
-      tab.innerHTML = `<span class="dot ${subRunning ? "busy" : escapeHtml(sub.status)}"></span>${escapeHtml(agentName(sub.agent))} · ${escapeHtml(sub.label || sub.name)}${sub.isWorktree ? " [wt]" : ""}${sessionHasPendingQuestion(sub.sessionKey) ? `<span class="wait-badge" title="${th("questionWaitingBadge")}">?</span>` : ""}`;
-      tab.onclick = () => selectGroup(group.groupId, key);
-      els.sessionTabs.appendChild(tab);
-    }
   }
 
   const prevWtBar = document.getElementById("subWorktreeBar");
@@ -2518,7 +2485,19 @@ function buildMessageElement(msg, linkedTasks) {
       const modelPart = msg.usage.modelId ? `${escapeHtml(msg.usage.modelId.split("/").pop())}　` : "";
       usageHtml = `<span class="msg-usage-pill" title="${escapeHtml(detail)}">${modelPart}${estMark}↑${formatTokens(msg.usage.inputTokens)} ↓${formatTokens(msg.usage.outputTokens)}</span>`;
     }
-    meta.innerHTML = `${agentTagHtml(msg.agent, senderLabelText(msg))}<span>${formatTime(msg.timestamp)}</span>${usageHtml}`;
+    let sender = agentTagHtml(msg.agent, senderLabelText(msg));
+    if (document.body.dataset.skin === "roundtable" && msg.role === "assistant") {
+      // Use recorded usage first so changing models doesn't relabel past answers.
+      const session = msg.status === "streaming" ? getActiveStreamSession() : null;
+      const model = modelIdentity(session?.agent === msg.agent && !msg.usage?.modelId ? session : null,
+        msg.usage?.modelId, agentName(msg.agent));
+      if (model.index >= 0) {
+        sender = portrait(model) + '<b title="' + escapeHtml(model.model) + '">' + escapeHtml(model.name) +
+          '</b><span>' + escapeHtml(senderLabelText(msg)) + '</span>';
+      }
+    }
+    meta.innerHTML = `${sender}<span>${formatTime(msg.timestamp)}</span>${usageHtml}`;
+    if (meta.firstElementChild?.matches(".rt-portrait")) paintPortraits(meta);
   } else {
     meta.innerHTML = `<span>${escapeHtml(`${senderLabelText(msg)} · ${formatTime(msg.timestamp)}`)}</span>`;
   }
@@ -2972,28 +2951,11 @@ const PROGRESS_STATUS = {
 function renderInspectorProgress(group, activeSession) {
   if (!els.inspProgress) return;
   els.inspProgress.innerHTML = "";
-  const progress = STATE.progress.get(group.groupId);
-  const plan = Array.isArray(activeSession?.plan) ? activeSession.plan : [];
-  const tasks = new Map();
-  for(const task of getGroupTasks(group.groupId)) tasks.set(task.targetSessionKey,task);
-  const parallel = [...tasks.values()].map(task=>({
-    title:STATE.sessions.get(task.targetSessionKey)?.label||task.targetAgent,
-    status:task.status==="running"?"in_progress":task.status==="failed"?"blocked":task.status,
-    note:task.error||task.targetAgent
-  }));
-  const workflow=STATE.workflows.get(group.groupId);
-  const steps=workflow?.status!=="draft" ? workflow?.steps || [] : [];
-  const useWorkflow=steps.length && (workflow.status==="running" || !progress?.items?.length || workflow.updatedAt>=progress.updatedAt);
-  const items=useWorkflow?steps.map(step=>({
-    title:step.name||step.id, note:step.error||step.agent,
-    status:step.status==="running"?"in_progress":["failed","cancelled","blocked"].includes(step.status)?"blocked":step.status,
-  })):progress?.items?.length?progress.items:plan.length?plan.map(p=>({title:p.content,status:p.status})):parallel;
-  const done=items.filter(i=>i.status==="completed").length;
+  const { progress, workflow, useWorkflow, parallel, items, done, blocked, now } =
+    sessionProgress(STATE, group, activeSession);
   const strip=document.getElementById("taskProgress");
   if(strip.dataset.group!==group.groupId)strip.open=false;
   strip.dataset.group=group.groupId;
-  const blocked=items.find(i=>i.status==="blocked");
-  const now=blocked||items.find(i=>i.status==="in_progress")||items.find(i=>i.status!=="completed");
   const summary=document.getElementById("progressNow");
   strip.hidden=!(items.length||progress?.goal||progress?.summary);
   if(strip.hidden)return;
@@ -3443,7 +3405,7 @@ function scheduleUiRender(regions) {
     const regionsToRender = pendingUiRegions;
     pendingUiRegions = 0;
     if (regionsToRender & UI_REGION.inspector) {
-      if (currentSkinName()==="classic" && !els.boardScreen.hidden) window.HUB_BOARD?.renderActivity();
+      if (!terminal.active() && !els.boardScreen.hidden) window.HUB_BOARD?.renderActivity();
       if (!(regionsToRender & UI_REGION.header)) classicDesk.refresh();
     }
     if (terminal.active() && (regionsToRender & UI_REGION.inspector)) {
@@ -4267,7 +4229,7 @@ function connectWs() {
         if (msg.channel === "message") rec.text += msg.text;
         else if (msg.channel === "thought") rec.thoughtText += msg.text;
         scheduleStreamingMessageDom(rec);
-        if(msg.channel==="message" && currentSkinName()==="classic" && msg.groupId===STATE.activeGroupId && msg.streamKey!==STATE.activeStreamKey) classicDesk.refresh();
+        if(msg.channel==="message" && msg.groupId===STATE.activeGroupId && msg.streamKey!==STATE.activeStreamKey) classicDesk.refresh();
       }
     } else if (msg.type === "tool_event") {
       appendLog(`[${msg.sessionKey}] tool ${msg.title} (${msg.status || "start"})`);
@@ -4663,7 +4625,7 @@ function applyComposerSuggestItem(idx) {
 function resizePromptInput() {
   if (!els.promptInput) return;
   els.promptInput.style.height = "auto";
-  const nextH = Math.max(52, Math.min(els.promptInput.scrollHeight, 220));
+  const nextH = Math.max(els.promptInput.rows === 1 ? 32 : 52, Math.min(els.promptInput.scrollHeight, 220));
   els.promptInput.style.height = `${nextH}px`;
 }
 
@@ -5492,7 +5454,7 @@ window.HUB_APP = {
   getState: () => STATE,
   workflowPublished(groupId) {
     if (STATE.activeGroupId !== groupId) return;
-    if (currentSkinName() === "classic" && !els.workflowView.hidden) classicDesk.close();
+    if (!terminal.active() && !els.workflowView.hidden) classicDesk.close();
     if (isSubStream(STATE.activeStreamKey)) selectGroup(groupId, "lead:" + groupId);
     if (STATE.stageView !== "chat") setStageView("chat");
     renderMessages();

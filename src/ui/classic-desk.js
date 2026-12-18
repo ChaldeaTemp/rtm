@@ -1,3 +1,6 @@
+import { subSessions } from "./session-groups.js";
+import { createSessionRail } from "./session-rail.js";
+import { gallery } from "./roundtable-portraits.js";
 import {displayTaskTitle,t} from "./i18n.js";
 import {project,tr,esc,statusLabel} from "./terminal-flow.js";
 import {icon} from "./terminal-icons.js";
@@ -55,8 +58,9 @@ function openTool(id){
   panel.querySelector("[data-desk=dismiss]").focus({preventScroll:true});
   return true;
 }
-let app,s,els,ops,head,tabs,menu,watch,panel,pinned=[],lastGroup,subjects=[];
-const active=()=>document.body.dataset.skin==="classic";
+let app,s,els,ops,head,rail,menu,watch,panel,pinned=[],lastGroup,subjects=[];
+const round=()=>document.body.dataset.skin==="roundtable";
+const active=()=>document.body.dataset.skin==="classic"||round();
 const control=(id,label,title)=>`<button type="button" data-desk="${id}" title="${esc(title)}" aria-label="${esc(title)}">${label}</button>`;
 function replace(el,markup){
   if(el._content===markup)return;
@@ -64,6 +68,7 @@ function replace(el,markup){
   el._content=markup;
 }
 function close(){
+  rail?.close();
   if(!menu)return;
   hideTool();
   menu.hidden=true;
@@ -76,6 +81,7 @@ function sidebar(){
   }
 }
 function skinChanged(){
+  els?.workbench.classList.remove("rt-reading");
   if(!head)return;
   close();
   if(active() && (s.stageView==="workflow" || s.stageView==="telemetry")){
@@ -90,13 +96,14 @@ function mount(actions){
   function node(name){
     const el=document.createElement("div");el.className="classic-only "+name;return el;
   }
-  head=node("cd-head");tabs=node("cd-tabs");menu=node("cd-popup");watch=node("cd-watch");
+  head=node("cd-head");menu=node("cd-popup");watch=node("cd-watch");
   head.innerHTML=`<button data-desk="back"><img src="/ui/icon-32.png" alt="">RTM</button>
     <button data-desk="tasks"></button><button data-desk="title"></button>
     <div class="cd-approval"></div>
     <div class="cd-tools">${toolButtons()}</div>
     ${control("search",icon("search"),t("search"))}
     ${control("watch",'<svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M2 4h16v12H2zM11 4v12"/></svg>',tr("并排查看","Split view"))}
+    ${control("focus",tr("专注","Focus"),tr("切换专注模式","Toggle focus"))}
     ${control("more",icon("dots"),tr("更多","More"))}`;
   requests=document.getElementById("pendingRequestSelect");
   requestAnchor=document.createComment("requests");
@@ -105,7 +112,7 @@ function mount(actions){
   select.onchange=()=>{els.permSelect.value=select.value;els.permSelect.dispatchEvent(new Event("change"))};
   head.querySelector(".cd-approval").append(select);
   els.workbench.prepend(head);
-  els.sessionTabs.before(tabs);
+  rail=createSessionRail(app,()=>{close();showMenu("all")});
   panel=document.createElement("section");
   panel.className="cd-tool-panel";
   panel.setAttribute("role","region");
@@ -139,6 +146,12 @@ function mount(actions){
     else if(id==="tasks")sidebar();
     else if(id==="title")g?els.stageTaskTitle.click():ops.openNewTaskPopover();
     else if(id==="search")ops.openQuickSwitcher();
+    else if(id==="focus"){
+      const focus=els.workbench.classList.toggle("rt-reading");
+      b.ariaPressed=String(focus);
+      b.textContent=focus?tr("展开","Show tabs"):tr("专注","Focus");
+    }else if(id==="gallery")gallery();
+    else if(id==="watch"&&round()){if(!toggle)showMenu("watch")}
     else if(id==="watch"){
       if(pinned.length)pinned=[];
       else if(subjects.length)pinned=subjects.slice(0,2).map(r=>r.key);
@@ -161,8 +174,11 @@ function mount(actions){
     else if(id==="copy")document.getElementById("taskReferenceBtn").click();
   });
   document.addEventListener("pointerdown",e=>{
+    if(!(e.target instanceof Element))return;
     if(!active()||e.target.closest(".cd-popup,.cd-tool-panel,.sidebar,.inspector,dialog,.alma-modal-backdrop,.settings-backdrop,[data-desk]"))return;
-    if(e.target.closest("#workbench"))close();
+    if(e.target.closest(".agent-rail")) {
+      hideTool();menu.hidden=true;els.workbench.classList.remove("cd-tasks");
+    }else if(e.target.closest("#workbench"))close();
   });
   document.addEventListener("keydown",e=>{
     if(!active()||els.workbench.hidden||document.querySelector("dialog[open]"))return;
@@ -191,10 +207,12 @@ function pin(r){
   return `<button data-desk="pin" data-key="${esc(r.key)}" aria-pressed="${yes}" title="${label}">${icon(yes?"pin-off":"pin")}</button>`;
 }
 function showMenu(id){
+  if(menu.hidden||menu.dataset.menu!==id)menu._content=null;
   menu.hidden=false;menu.dataset.menu=id;
   const g=ops.getActiveGroup();
   if(id==="more"){
     const acts=[["new",t("newTask")],["tasks",t("tasks")]];
+    if(round())acts.push(["gallery",tr("角色立绘","Portraits")]);
     if(g){
       if(!g.archived)acts.push(["delegates",delegateLabel(g.subAgents)]);
       acts.push(["cwd",t("directories")],["copy",tr("复制任务编号","Copy task ID")],["export",t("export")],["archive",g.archived?t("restoreTask"):t("archiveTask")]);
@@ -204,6 +222,14 @@ function showMenu(id){
     return;
   }
   if(!g){sidebar();return}
+  if(id==="watch"){
+    const markup='<strong>'+tr("并行会话","Parallel sessions")+'</strong>'+subjects.map(r=>choose(g.groupId,r.key,
+      mark(r)+'<span>'+esc(r.identity.name+' · '+r.name)+'<small>'+esc(r.body.slice(-120))+'</small></span>',r.tip)).join("");
+    const scroll=menu.scrollTop;
+    replace(menu,markup+(subjects.length?"":tr("暂无子会话","No subsessions")));
+    menu.scrollTop=scroll;
+    return;
+  }
   menu.innerHTML=`<input type="search" placeholder="${tr("搜索会话或 Agent","Search sessions or agents")}">
     <div class="cd-tree"></div>`;
   const input=menu.firstChild;
@@ -226,35 +252,29 @@ function showMenu(id){
   input.focus()
 }
 function branches(g){
-  const tasks=new Map();
-  for(const r of s.tasks.values())if(r.groupId===g.groupId)tasks.set(r.targetSessionKey,r);
-  const list=[];
-  for(const a of s.sessions.values()){
-    if(a.groupId!==g.groupId||a.role!=="sub")continue;
-    const key="sub:"+a.sessionKey,task=tasks.get(a.sessionKey);
-    const last=s.messagesByStream.get(key)?.at(-1);
-    const pending=[...s.pendingQuestions.values(),...s.pendingPermissions.values()].find(p=>p.sessionKey===a.sessionKey);
-    const state=pending?"waiting":a.status==="busy"||s.sendingStreams.has(key)?"running":
-      a.status==="error"?"failed":last?.role==="assistant"&&last.status==="done"?"completed":task?.status||"idle";
-    const name=a.label||a.name;
-    const agent=app.agentName(a.agent),alias=a.workflowAlias||"";
-    list.push({key,name,agent,alias,tip:[name,agent,alias].filter(Boolean).join(" · "),state,body:pending?.title||pending?.toolTitle||last?.text||a.lastTool||task?.outputText||task?.prompt||a.lastError||""});
-  }
-  return list;
+  return subSessions(s,g.groupId,app.agentName).sort((a,b)=>b.createdAt-a.createdAt||a.key.localeCompare(b.key));
 }
 function refresh(){
   if(!head)return;
   const g=ops.getActiveGroup();
+  subjects=g&&!els.workbench.hidden?branches(g):[];
+  rail.update(g,subjects);
   const on=active()&&!els.workbench.hidden;
   if(!on){
     if(requests.parentNode===head)requestAnchor.after(requests);
-    close();return
+    if(!panel.hidden||!menu.hidden)close();return
   }
   if(requests.parentNode!==head)head.querySelector(".cd-approval").before(requests);
   const group=g?.groupId;
   if(group!==lastGroup){pinned=[];lastGroup=group;close()}
+  if(round()&&!menu.hidden&&menu.dataset.menu==="watch")showMenu("watch");
   const chat=s.stageView==="chat";
-  subjects=g?branches(g):[];
+  head.querySelector("[data-desk=focus]").ariaPressed=String(els.workbench.classList.contains("rt-reading"));
+  head.querySelector("[data-desk=focus]").hidden=!round()||!g;
+  head.querySelector("[data-desk=focus]").textContent=els.workbench.classList.contains("rt-reading")?tr("展开","Show tabs"):tr("专注","Focus");
+  const comparison=head.querySelector("[data-desk=watch]");
+  comparison.title=round()?tr("并行会话","Parallel sessions"):tr("并排查看","Split view");
+  comparison.ariaLabel=comparison.title;
   head.querySelector("[data-desk=tasks]").textContent=project(g?.cwd||s.baseCwd)+"  ▾";
   head.querySelector("[data-desk=title]").textContent=g?"#"+group.slice(-6)+"   "+displayTaskTitle(g):"+ "+t("newTask");
   const select=head.querySelector("#cdPerm");
@@ -263,17 +283,7 @@ function refresh(){
   head.querySelector("[data-desk=watch]").ariaPressed=String(!!pinned.length);
   head.querySelector(".cd-tools").hidden=!g;
   head.querySelector("[data-desk=flow]").dataset.status=s.workflows.get(group)?.status||"";
-  tabs.hidden=!g||!chat;
-  watch.hidden=!pinned.length||!g||!chat;
-  if(tabs.hidden)return;
-  const lead=choose(group,"lead:"+group,icon("message")+t("leadSession")+" <b>"+esc(app.agentName(g.leadAgent))+"</b>",t("leadSession"));
-  const ribbon='<svg width="44" height="20" aria-hidden="true" viewBox="0 0 44 20" fill="none" stroke-width="1.25"><path d="M0 10Q10 -5 22 10T44 10" stroke="var(--loom-accent)"/><path d="M0 10Q10 25 22 10T44 10" stroke="var(--loom-amber)"/><path d="M0 10C14 17 16 0 24 10S35 6 44 10" stroke="#5381aa"/></svg>';
-  const links=subjects.map(r=>choose(group,r.key,mark(r)+"<span>"+esc(r.name)+"</span>",r.tip)).join("");
-  const all=tr("全部 ","All ")+subjects.length;
-  replace(tabs,lead+(subjects.length?ribbon:"")+'<div>'+links+'</div>'+control("all",icon("sitemap")+all+" ▾",all));
-  const current=tabs.querySelector('div [aria-pressed=true]');
-  if(current&&tabs.dataset.current!==s.activeStreamKey)current.scrollIntoView({block:"nearest",inline:"nearest"});
-  tabs.dataset.current=s.activeStreamKey;
+  watch.hidden=round()||!pinned.length||!g||!chat;
   if(watch.hidden)return;
   const chosen=pinned.map(k=>subjects.find(r=>r.key===k)).filter(Boolean);
   replace(watch,`<header>${tr("子会话 · 只读预览","Subsessions · Preview")}${control("watch",icon("x"),t("close"))}</header>`+

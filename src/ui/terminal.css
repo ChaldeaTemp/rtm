@@ -120,7 +120,7 @@ body:not([data-skin]) {
   & .term-bar .term-btn[aria-pressed=true] {color:var(--accent);background:none}
   & .stage {grid-area:2/1;min-width:0}
   & .stage.is-busy::before, & .stage[data-view=chat] :is(.mode-tabs,#liveContextPill),
-  & .stage[data-view=chat] .stage-mode-bar:has(#pendingRequestSelect[hidden]), & #sessionTabs,
+  & .stage[data-view=chat] .stage-mode-bar:has(#pendingRequestSelect[hidden]),
   & .stage-controls>:not(#taskReferenceBtn), & .stream-badge {display:none}
   & .stage-mode-bar {min-height:32px;background:none;justify-content:space-between}
   & .stage-header {padding:clamp(5px,3.8vh,48px) calc(var(--gutter) * 1.45) 1em;border:none;gap:1em;flex-wrap:nowrap}

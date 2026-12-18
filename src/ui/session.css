@@ -37,12 +37,12 @@ button.workspace-link{font:inherit;background:none;padding:0;cursor:pointer;disp
 .rtm-reader article pre{white-space:pre-wrap}
 .rtm-reader table{border-collapse:collapse}
 .rtm-reader :is(th,td){border:1px solid var(--line-strong);padding:.35em .7em}
-.classic-only[hidden],body:not([data-skin="classic"]) .classic-only{display:none!important}
-body[data-skin="classic"][data-screen=workbench] #workbench{
+.classic-only[hidden],body:not([data-skin]) .classic-only{display:none!important}
+body:is([data-skin="classic"],[data-skin="roundtable"])[data-screen=workbench] #workbench{
  display:grid;grid-template:44px minmax(0,1fr) / minmax(0,1fr);height:100dvh;--chat-width:100%;position:relative;
  & .stage{grid-area:2/1;min-width:0}
  & .sidebar,& .inspector,& .inspector-backdrop{display:none!important}
- & #chatStageHeader,& #sessionTabs,& .stage[data-view=chat] :is(.mode-tabs,#liveContextPill),& .stage[data-view=chat] .stage-mode-bar:has(#pendingRequestSelect[hidden]){display:none!important}
+ & #chatStageHeader,& .stage[data-view=chat] :is(.mode-tabs,#liveContextPill),& .stage[data-view=chat] .stage-mode-bar:has(#pendingRequestSelect[hidden]){display:none!important}
  &.cd-tasks .sidebar{position:absolute;inset:44px auto 0 0;width:min(92vw,335px);z-index:45;display:flex!important;flex-direction:column;height:auto;transform:none;visibility:visible;pointer-events:auto;background:var(--bg);box-shadow:0 14px 25px #1112}
  & .cd-tools:not([hidden]){display:flex;gap:2px;align-items:center;flex:none;border-inline:1px solid var(--line);padding-inline:6px}
  & .cd-tools button[aria-expanded=true]{color:var(--loom-accent);background:var(--accent-soft);box-shadow:inset 0 -2px var(--loom-accent)}
@@ -68,7 +68,7 @@ body[data-skin="classic"][data-screen=workbench] #workbench{
    & .cd-tools:not([hidden]){padding-inline:2px;gap:0}
    & .cd-head button:not([data-desk=title],[data-desk=tasks]){flex:none}
  }
- & .cd-head,& .cd-tabs,& .cd-tabs>div,& .cd-tree>div,& .cd-watch header{display:flex;align-items:center;min-width:0}
+ & .cd-head,& .cd-tree>div,& .cd-watch header{display:flex;align-items:center;min-width:0}
  & .cd-head{grid-area:1/1/2/-1;gap:4px;padding:0 12px;border-bottom:1px solid var(--loom-line);background:var(--bg)}
  & .classic-only button{color:var(--ink);background:none;display:flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap;border:0;padding:7px 9px;font:13px var(--mono);border-radius:0}
  & .classic-only button:hover,& .classic-only button[aria-pressed=true]{background:var(--accent-soft)}
@@ -79,11 +79,6 @@ body[data-skin="classic"][data-screen=workbench] #workbench{
  & .cd-head [data-desk=tasks]{display:block;max-width:20vw;border-left:1px solid var(--line-strong);color:var(--muted)}
  & .cd-head [data-desk=title]{text-align:left;display:block;font-weight:650;font-size:15px;max-width:42%;margin-right:auto}
  & .cd-head select{border:0;padding:2px;max-width:110px;color:var(--muted);background:var(--bg)}
- & .cd-tabs{height:38px;flex:none;background:var(--bg-panel);padding:0 12px;gap:10px;border-bottom:1px solid var(--loom-line)}
- & .cd-tabs>div{flex:1;overflow:auto;scrollbar-width:none}
- & .cd-tabs button{height:37px;padding:0 12px;font-size:14px;flex:none;max-width:210px}
- & .cd-tabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--loom-accent);font-weight:600}
- & .cd-tabs b,.cd-status{color:var(--loom-accent);font:600 13px var(--mono)}
  & .cd-status.waiting{color:var(--loom-amber)}
  & .cd-status.failed{color:var(--err)}
  & .cd-popup{position:absolute;right:14px;top:42px;max-width:94vw;max-height:75vh;border:1px solid var(--loom-line);background:var(--bg);z-index:50;display:flex;flex-direction:column;overflow:auto;box-shadow:var(--shadow-md);padding:6px}
@@ -118,15 +113,15 @@ body[data-skin="classic"][data-screen=workbench] #workbench{
   & .cd-watch{position:absolute;inset:82px 0 0 auto;width:min(92vw,405px);z-index:12;box-shadow:var(--shadow-md)}
  }
  @media(max-width:720px){
-  & .cd-head [data-desk=tasks],& .cd-approval,& .cd-tabs>svg,& .cd-tabs b{display:none}
-  & .cd-tabs,& .cd-head{gap:0;padding:0 4px}
-  & .cd-tabs button,& .cd-head button{padding-inline:6px;font-size:12px;gap:4px}
+  & .cd-head [data-desk=tasks],& .cd-approval{display:none}
+  & .cd-head{gap:0;padding:0 4px}
+  & .cd-head button{padding-inline:6px;font-size:12px;gap:4px}
   & .cd-head button[data-desk=back]{font-size:0}
   & .cd-head button[data-desk=title]{font-size:13px;flex:1}
  }
 }
 
-body[data-skin="classic"][data-screen=workbench] #workbench {
+body:is([data-skin="classic"],[data-skin="roundtable"])[data-screen=workbench] #workbench {
  & .stage[data-view=chat] .stage-mode-bar{display:none!important}
  & .cd-head #pendingRequestSelect{width:133px;min-height:26px;padding-block:2px;font-size:12px}
  & .cd-head [data-desk=title]{flex:1;min-width:0}
@@ -153,7 +148,7 @@ body[data-skin="classic"][data-screen=workbench] #workbench {
 .loom .loom-art:hover canvas{filter:saturate(1.28)}
 
 /* Keep the toolbar on one row even when comparing two sessions. */
-body:not([data-skin="roundtable"]) #workbench .composer-foot {
+body #workbench .composer-foot {
  container-type:inline-size;
  flex-wrap:nowrap;
  & .composer-model-bar{min-width:0;flex:1 1 0;flex-wrap:nowrap;overflow:visible}
@@ -189,7 +184,7 @@ body[data-skin="classic"] #messages .wf-card.status-failed{border-left-color:var
 body[data-skin="classic"] #messages .wf-card-title{font-family:var(--mono)}
 
 /* The three classic tools share one frame. The first section's status lives in its title bar. */
-body[data-skin=classic] #workbench .cd-tool-panel {
+body:is([data-skin=classic],[data-skin=roundtable]) #workbench .cd-tool-panel {
  --r-sm:0px;--r-md:0px;--r-lg:0px;--shadow-sm:none;--accent:var(--loom-accent);
  &>header{font:600 14px var(--mono);padding-left:14px}
  &>header strong{display:flex;align-items:center;gap:10px}
@@ -229,4 +224,42 @@ body[data-skin=classic] #workbench .cd-tool-panel {
  & .session-breakdown-list{gap:6px}
  & .inspector .insp-head{box-shadow:none;border-bottom:1px dotted var(--line-strong)}
  & .inspector .insp-sec>summary{font:600 13px var(--mono)}
+}
+
+/* The lead and All remain reachable when the agent list overflows. */
+.agent-rail[hidden], .agent-pop[hidden], #workbench .classic-only [hidden]{display:none!important}
+.agent-rail {
+ display:flex;align-items:stretch;gap:3px;padding:0 1%;min-width:0;flex:none;
+ background:var(--bg-panel);border-bottom:1px solid var(--line);
+ &>div{display:flex;overflow:auto hidden;scrollbar-width:thin;flex:1}
+ & button{display:flex;align-items:center;white-space:nowrap;gap:6px;flex:none;padding:5px 10px;min-height:36px;
+  border:0;border-radius:0;color:var(--ink);background:none;cursor:pointer;font:13px var(--mono)}
+ & button:hover,& button[aria-expanded=true]{background:var(--accent-soft)}
+ & button[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 -2px var(--accent);color:var(--accent)}
+ & .term-icon{width:16px;height:16px}
+ & span,& b{max-width:min(20vw,165px);overflow:hidden;text-overflow:ellipsis}
+ & .ag-all,& b{color:var(--accent)}
+ & em{font-size:12px;font-style:normal;color:var(--muted)}
+ & .ag-wait{font:bold 12px/15px var(--ui);width:15px;border-radius:50%;text-align:center;color:white;background:#be4b19}
+ & .ag-live{height:6px;width:6px;border-radius:50%;background:var(--accent)}
+}
+.agent-pop {
+ position:fixed;z-index:100;width:min(410px,calc(100vw - 12px));overflow:auto;overscroll-behavior:contain;
+ color:var(--ink);border:1px solid var(--line-strong);background:var(--bg);box-shadow:var(--shadow-md);
+ & header,& button{display:flex;align-items:center;gap:11px;width:100%;padding:9px 13px}
+ & header{position:sticky;top:0;background:var(--bg-panel);font-size:12px}
+ & header span{margin-left:auto;flex:none}
+ & button{border:0;border-radius:0;background:none;color:inherit;font:13px/1.5 var(--ui);text-align:left;cursor:pointer}
+ & button:hover,& button[aria-current=true]{background:var(--accent-soft)}
+ & button+button{border-top:1px solid var(--line)}
+ & button span{flex:1;overflow-wrap:anywhere}
+ & button span small{display:block}
+ & small,& time,& header span{font-size:12px;color:var(--muted)}
+ & time{font-family:var(--mono)}
+ & .is-waiting,& .is-failed{color:var(--warn)}
+ & .is-running{color:var(--accent)}
+}
+@media(max-width:700px){
+ .agent-rail button{gap:4px;font-size:12px;padding-inline:6px}
+ .agent-rail .ag-lead b{display:none}
 }
